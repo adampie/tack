@@ -1,1 +1,12 @@
 # tack
+
+## Development
+
+The Rust toolchain comes from [devenv](https://devenv.sh/getting-started/) (2.0 or later).
+
+```sh
+devenv shell   # enter the development shell
+devenv test    # check that the toolchain works
+```
+
+To load the shell automatically with [direnv](https://direnv.net), run `direnv allow` once.
