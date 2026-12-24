@@ -92,7 +92,7 @@ prints in your terminal during a build, or in what your system prints while `tac
 - **The contents of new and removed files**, which are only named today
 - **What changed in the manuals** of NixOS, nix-darwin and Home Manager, which are only counted
 - **What changed inside a package** that was rebuilt at the same version
-- **Homebrew's own changes to its services and links**, and the new versions of Mac App Store apps you add
+- **Homebrew's own changes to its services and links**
 - **VS Code extensions, Go packages and Cargo crates** that Homebrew installs, which are only mentioned
 - **Which option** in your configuration caused a change
 

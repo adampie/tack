@@ -1,12 +1,24 @@
 #!/bin/sh
-# Stands in for the real mas, and answers only the two commands that read.
+# Stands in for the real mas, and answers only the commands that read.
 answers="${0%/*}/../answers"
+if [ "$MAS_NO_AUTO_INDEX" != 1 ]; then
+  echo "Error: this could make Spotlight index apps" >&2
+  exit 1
+fi
 case "$*" in
-  list | outdated) ;;
+  list | outdated) answer=mas-$1 ;;
+  "list --json") answer=mas-paths ;;
+  "lookup --json "*) answer=mas-lookup ;;
   *) echo "unexpected call: mas $*" >&2; exit 1 ;;
 esac
-if [ -e "$answers/mas-$1.fail" ]; then
+if [ -e "$answers/$answer.hang" ]; then
+  # In the background, as the real one starts other programs that can outlive it.
+  /bin/sleep 30 &
+  echo $! >"$answers/$answer.hang"
+  wait
+fi
+[ ! -e "$answers/$answer" ] || /bin/cat "$answers/$answer"
+if [ -e "$answers/$answer.fail" ]; then
   echo "Error: the App Store is broken" >&2
   exit 1
 fi
-[ ! -e "$answers/mas-$1" ] || exec /bin/cat "$answers/mas-$1"

@@ -45,6 +45,8 @@ impl Fixture {
                 current_system: root.join("current-system"),
                 system_env_file: root.join("system.env"),
                 home: root.join("home"),
+                applications: root.join("Applications"),
+                patience: Duration::from_secs(20),
                 user: Some("me".to_owned()),
             },
             old: system(&root, "a"),
@@ -366,7 +368,7 @@ fn unknown_dependencies_are_mentioned() {
 
 #[test]
 fn a_check_that_stops_activation_is_mentioned() {
-    let fixture = Fixture::new("", "");
+    let fixture = Fixture::new("", "mas \"Kept\", id: 2\n");
     let script = Path::new(fixture.new.root.path()).join(settings::SCRIPT);
     let install = fs::read_to_string(&script).unwrap();
     let command = install.lines().last().unwrap().trim();
@@ -375,36 +377,36 @@ fn a_check_that_stops_activation_is_mentioned() {
     );
     fs::write(&script, check).unwrap();
     fixture.answer("extra", "Would uninstall casks:\nold-app\n");
+    fixture.answer("mas-list", "2  Kept  (1.0)\n3  Extra  (1.1)\n");
 
     let plan = fixture.plan();
 
     assert!(plan.contains("! Applying will stop"), "{plan}");
-    assert!(plan.contains("does not list: old-app."), "{plan}");
+    assert!(plan.contains("does not list: old-app, Extra."), "{plan}");
     assert!(plan.contains("0 to remove"), "{plan}");
 }
 
+const APPS: &str = "mas \"New\", id: 1\nmas \"Kept\", id: 2\nmas \"Old one\", id: 3\n";
+
 #[test]
 fn app_store_apps_are_compared() {
-    let fixture = Fixture::new(
-        ZAP,
-        "mas \"New\", id: 1\nmas \"Kept\", id: 2\nmas \"Old one\", id: 3\n",
-    );
+    let fixture = Fixture::new(ZAP, APPS);
     fixture.answer(
         "mas-list",
-        "2  Kept     (1.0)\n   3  Old one  (1.1)\n4  Gone app (7)\n",
+        "2  Kept        (1.0)\n   3  Old one     (1.1)\n4  Gone app    (7)\n0  Test build  (3)\n",
     );
     fixture.answer(
         "mas-outdated",
-        "3 Old one (1.1 -> 1.2)\n4 Gone app (7 -> 8)\n",
+        "3  Old one   (1.1 -> 1.2)\n4  Gone app  (7   -> 8)\n",
     );
     fixture.answer(
-        "extra",
-        "Would uninstall Mac App Store apps:\nGone app (4)\n",
+        "mas-lookup",
+        "{\"adamID\": 1, \"name\": \"New: the app\", \"version\": \"5.0.1\"}\n",
     );
 
     let expected = r#"  ~ mac_app_store = {
       - "Gone app" = "7" -> null
-      + "New"      = (latest version)
+      + "New"      = "5.0.1"
       ~ "Old one"  = "1.1" -> "1.2"
         # (1 unchanged element hidden)
     }
@@ -412,11 +414,58 @@ fn app_store_apps_are_compared() {
 Plan: 1 to add, 1 to change, 1 to remove.
 "#;
     assert_eq!(fixture.plan(), expected);
+
+    // Without the clean-up, what the configuration does not list stays.
+    fixture.activate("HOMEBREW_NO_AUTO_UPDATE=1 {brew}");
+    let plan = fixture.plan();
+    assert!(!plan.contains("Gone app"), "{plan}");
+    assert!(plan.contains("# (2 unchanged elements hidden)"), "{plan}");
+}
+
+#[test]
+fn a_new_app_without_a_version_is_still_shown() {
+    for fails in [false, true] {
+        let fixture = Fixture::new("", "mas \"New\", id: 1\nmas \"Other\", id: 5\n");
+        // It can know one app and not the other.
+        fixture.answer("mas-lookup", "{\"adamID\": 5, \"version\": \"2.0\"}\n");
+        if fails {
+            fixture.answer("mas-lookup.fail", "");
+        }
+
+        let plan = fixture.plan();
+
+        assert!(plan.contains(r#"+ "New"   = (latest version)"#), "{plan}");
+        assert!(plan.contains(r#"+ "Other" = "2.0""#), "{plan}");
+    }
+}
+
+#[test]
+fn an_app_that_homebrew_does_not_notice_is_not_removed() {
+    let fixture = Fixture::new(ZAP, "mas \"Kept\", id: 2\n");
+    fixture.answer("mas-list", "2  Kept  (1.0b1)\n3  Beta  (1.0b2)\n");
+
+    let plan = fixture.plan();
+
+    assert_eq!(plan, "No changes. Both are the same system.\n");
+}
+
+#[test]
+fn an_app_with_the_name_of_another_is_still_removed() {
+    let fixture = Fixture::new(ZAP, "mas \"App\", id: 1\n");
+    fixture.answer("mas-list", "2  App  (1.0)\n");
+
+    let plan = fixture.plan();
+
+    assert!(plan.contains(r#"+ "App"     = (latest"#), "{plan}");
+    assert!(plan.contains(r#"- "App (2)" = "1.0" -> null"#), "{plan}");
 }
 
 #[test]
 fn app_store_apps_that_cannot_be_checked_are_mentioned() {
-    for (command, what) in [("list", "adds or updates"), ("outdated", "updates")] {
+    for (command, what) in [
+        ("list", "adds, updates or removes"),
+        ("outdated", "updates"),
+    ] {
         let fixture = Fixture::new("", "mas \"App\", id: 2\n");
         fixture.answer("mas-list", "2 App (1.0)\n");
         fixture.answer(&format!("mas-{command}.fail"), "");
@@ -427,6 +476,61 @@ fn app_store_apps_that_cannot_be_checked_are_mentioned() {
         assert!(plan.contains(&expected), "{plan}");
         assert!(plan.contains("the App Store is broken"), "{plan}");
     }
+}
+
+#[test]
+fn a_program_that_hangs_is_stopped() {
+    let mut fixture = Fixture::new("", "mas \"App\", id: 2\n");
+    fixture.mac.patience = Duration::from_secs(1);
+    fixture.answer("mas-list.hang", "");
+    let start = Instant::now();
+
+    let plan = fixture.plan();
+
+    assert!(start.elapsed() < Duration::from_secs(10));
+    let expected = "because mas list did not answer within 1 seconds";
+    assert!(plan.contains(expected), "{plan}");
+    let started = fs::read_to_string(fixture.root.join("answers/mas-list.hang")).unwrap();
+    let is_running = || {
+        let mut kill = Command::new("/bin/kill");
+        kill.args(["-0", started.trim()]).stderr(Stdio::null());
+        // A stopped program can stay listed until something collects it.
+        let state = fs::read_to_string(format!("/proc/{}/stat", started.trim()));
+        kill.status().unwrap().success() && !state.is_ok_and(|state| state.contains(") Z "))
+    };
+    while is_running() {
+        assert!(start.elapsed() < Duration::from_secs(10), "{started}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn apps_that_spotlight_has_not_indexed_are_mentioned() {
+    let fixture = Fixture::new("", "mas \"Seen\", id: 1\nmas \"Missed\", id: 2\n");
+    let app = |path: &str, receipt: &str| {
+        let folder = fixture
+            .mac
+            .applications
+            .join(path)
+            .join("Contents/_MASReceipt");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("receipt"), receipt).unwrap();
+    };
+    app("Seen.app", "receipt");
+    app("Folder/Missed.app", "receipt");
+    app("Not from the store.app", "");
+    app("Missed.app/Contents/Inner.app", "receipt");
+    // macOS shows this one under another name than its folder has.
+    app("Numbers.app", "receipt");
+    fixture.answer("mas-list", "1  Seen  (1.0)\n3  Tableur  (1.0)\n");
+    let path = fixture.mac.applications.join("Numbers.app");
+    fixture.answer("mas-paths", &json!({"adamID": 3, "path": path}).to_string());
+
+    let plan = fixture.plan();
+
+    let expected = "! Spotlight has not indexed some Mac App Store apps, so this can be wrong \
+                    about them: Missed.\n";
+    assert!(plan.contains(expected), "{plan}");
 }
 
 #[test]

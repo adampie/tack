@@ -27,7 +27,7 @@ absent() {
 read_only() {
   local switch='"([^"]*/)?(sudo|nixos-rebuild|darwin-rebuild|home-manager|nix-env|activate)"|switch-to-configuration'
   local never='nix-collect-garbage|--delete-generations|--rollback|--switch-generation|"(gc|wipe-history)"'
-  local brew='"(install|reinstall|upgrade|uninstall|untap|update|autoremove|link|unlink|pin|unpin|trust|get|--force|--force-cleanup|--zap|--install|--greedy|-g|-f)"'
+  local brew='"(install|reinstall|upgrade|uninstall|untap|update|autoremove|link|unlink|pin|unpin|trust|get|purchase|lucky|signout|reset|--accurate|--force|--force-cleanup|--zap|--install|--greedy|-g|-f)"'
   # settings.rs reads the script that activates a system, so it has these names in it.
   absent "Only src/apply.rs may change a system" --exclude={apply,settings}.rs "$switch" src &&
     absent "tack must never roll back or garbage-collect a system" -e "$never" src &&
