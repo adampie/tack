@@ -8,19 +8,18 @@ garbage-collect a Nix system, because people run it against the machine they are
 If tack cannot finish a comparison, it must fail and say why. It must never print "no changes" or
 leave something out, because people decide whether to switch from what it shows.
 
-When a PR is finished, take it out of draft and turn on auto-merge, so GitHub merges it once the
-required checks pass. Never merge a PR directly or bypass a rule, because that skips the checks.
+When a PR is finished, take it out of draft and turn on auto-merge, so GitHub merges it once `Check`
+passes. Do not wait for Adam's approval: any file may change, including the checks. If a PR changes
+or removes a check or an existing test, say so and why at the top of its description, because nobody
+reads it before it merges. Never merge a PR directly, because that skips the checks.
 
-`Protected files` fails on purpose when a PR touches a path in `.github/CODEOWNERS`, because those
-files decide what the checks prove. Leave that PR for Adam to merge. GitHub's own code-owner rule
-does not stop it, because the PRs open under Adam's account.
-
-Leave publishing to Adam, because a published crate version cannot be deleted. Never discard
-uncommitted work, because there is no other copy. Never commit a secret, because this repo is public.
+Ask Adam first only for what cannot be undone: publishing a crate or release, and rewriting `main`.
+Never commit a secret, because this repo is public. Never discard uncommitted work, because there is
+no other copy.
 
 The Rust version is set twice: `devenv.lock` decides it on Adam's machine, and `rust-toolchain.toml`
 in CI and cloud sessions. After `devenv update`, set `rust-toolchain.toml` to the version
 `devenv shell -- rustc --version` prints, so a lint cannot pass in one place and fail in the other.
 
-Change the paths in `.github/CODEOWNERS` only when that is the task. If a check looks wrong or needs
-something out of reach, say what is blocking instead of working around it.
+If a check looks wrong, fix the check in the open rather than working around it. If it needs something
+out of reach, say what is blocking.

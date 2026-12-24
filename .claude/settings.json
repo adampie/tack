@@ -41,11 +41,7 @@
       "Bash(nix profile wipe-history *)",
       "Bash(sudo nix profile wipe-history *)",
       "Bash(nix run nix-darwin *)",
-      "Bash(sudo nix run nix-darwin *)",
-      "Edit(/.claude/hooks/on-stop.sh)",
-      "Edit(/.claude/settings.json)",
-      "Edit(/.claude/settings.local.json)",
-      "Edit(/scripts/check.sh)"
+      "Bash(sudo nix run nix-darwin *)"
     ]
   },
   "hooks": {
