@@ -9,6 +9,7 @@ tack .#my-host         # compare the running system with your flake
 tack ./result          # compare the running system with a built one
 tack ./old ./result    # compare two systems
 tack apply .#my-host   # compare, then ask to switch the running system to it
+tack update            # update every input in this folder's flake.lock
 ```
 
 `.#my-host` means `darwinConfigurations.my-host` on a Mac and `nixosConfigurations.my-host`
@@ -16,6 +17,9 @@ elsewhere. To pick one yourself, write it out, as in `.#nixosConfigurations.my-h
 
 For a flake, tack runs `nix build`, which adds the new system to the Nix store and changes nothing
 else. It stops if `flake.lock` is out of date.
+
+`tack update` runs `nix flake update` in the current folder, which lists the inputs it changed. It does
+not build, compare or apply anything, so run `tack .#my-host` next to see what the update brings.
 
 Only `tack apply` changes the running system. It shows the same plan, waits for you to type `yes`, and
 switches to the system in that plan without building again. It uses `sudo` for the switch.
