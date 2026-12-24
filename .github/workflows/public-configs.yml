@@ -66,7 +66,7 @@ jobs:
             old: 357a3302fb1fcf03fe334de7923d512854670fa2
             new: ebdc6f4674eff723452f593b0437aea8d972db6a
             runner: ubuntu-latest
-          # nix-darwin, small.
+          # nix-darwin, the first with Home Manager.
           - repo: ironicbadger/nix-config
             host: nauvis
             old: 7cc993d0967676786c4c7a9f80c91a04bfa5bc27
@@ -76,12 +76,6 @@ jobs:
             host: bootstrap
             old: c5cd60b8664ce338728c4f68aa8a2ede1bcd2a6d
             new: 62c67c2eb2ba57ea4a91cba60fbc8892a31424ac
-            runner: macos-latest
-          # nix-darwin with Home Manager, larger.
-          - repo: AlexNabokikh/nix-config
-            host: PL-OLX-KCGXHGK3PY
-            old: 87fa92e00ce09c5fd9e58a148bb3f0b50f258995
-            new: 032c5bf6e960290cb38f262a334b7066ff3faf68
             runner: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

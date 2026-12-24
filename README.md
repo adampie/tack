@@ -84,7 +84,7 @@ it works by guessing and can miss some.
 
 - **Services** in a section of their own
 - **The contents of new and removed files**, which are only named today
-- **What changed in the NixOS or nix-darwin manual**, which is only counted
+- **What changed in the manuals** of NixOS, nix-darwin and Home Manager, which are only counted
 - **What changed inside a package** that was rebuilt at the same version
 - **Homebrew versions**
 - **Which option** in your configuration caused a change

@@ -25,9 +25,13 @@ const MAX_INDENT: usize = 50;
 /// of every changed package.
 const SYSTEM_PROFILE: &str = "system-path";
 
-/// The end of the names of the NixOS and nix-darwin manuals. One update can change hundreds of
-/// thousands of their lines, which would bury everything else in the plan.
-const MANUAL: &str = "-manual-html";
+/// The ends of the names of the manuals of NixOS, nix-darwin and Home Manager. One update can change
+/// hundreds of thousands of their lines, which would bury everything else in the plan.
+const MANUALS: &[&str] = &[
+    "-manual-html",
+    "-configuration-reference-manpage",
+    "darwin-manpages",
+];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Contents {
@@ -108,7 +112,9 @@ pub fn compare(
     });
     Ok(match (old.as_slice(), new.as_slice()) {
         ([], []) => Contents::Same,
-        _ if name.ends_with(MANUAL) => Contents::Skipped("changes to the manual not shown"),
+        _ if MANUALS.iter().any(|manual| name.ends_with(manual)) => {
+            Contents::Skipped("changes to the manual not shown")
+        }
         ([old], [new]) => Contents::Changed(compare_trees(
             name,
             (&systems.old, old),
