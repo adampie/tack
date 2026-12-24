@@ -6,6 +6,11 @@ system it compared. Its code stays in `src/apply.rs`. `tack update` writes only 
 everything else in tack only reads. tack never rolls back or garbage-collects. `scripts/check.sh`
 rejects the common commands for these elsewhere.
 
+A plan must not change Homebrew, or let it update itself. `src/homebrew.rs` asks it only with commands that
+read, and says so in the plan when it cannot find something out. `scripts/compare-homebrew.sh` checks its
+answers against what Homebrew then does. It changes packages, so run it only with the "Homebrew" workflow,
+which uses a Mac and takes a lot of runner time.
+
 A session working on tack may not switch, activate, roll back or garbage-collect a Nix system, and may
 not run `tack apply`, because people run it against the machine they are using.
 

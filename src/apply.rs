@@ -6,6 +6,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::homebrew::Homebrew;
 use crate::nix::System;
 use crate::safe;
 
@@ -31,6 +32,7 @@ impl Machine {
         &self,
         old: &System,
         new: &System,
+        homebrew: &Homebrew,
         plan: &str,
         input: &mut impl BufRead,
         output: &mut impl Write,
@@ -41,8 +43,8 @@ impl Machine {
         let mut text = plan.to_owned();
         if old.root == new.root {
             let starts_at_boot = self.starts_at_boot(new_root);
-            // On a Mac the plan cannot rule out Homebrew changes, so there it always asks.
-            if starts_at_boot && platform == Platform::Linux {
+            // Applying the same system again can still change Homebrew packages.
+            if starts_at_boot && homebrew.stays_the_same() {
                 return write(output, &text);
             }
             if !starts_at_boot {
@@ -51,10 +53,15 @@ impl Machine {
                 );
             }
         }
-        if platform == Platform::Darwin {
-            text.push_str(
-                "\nThis plan does not show Homebrew. Applying can also upgrade or remove Homebrew packages.\n",
-            );
+        match homebrew {
+            Homebrew::NotCompared(_) => text.push_str(
+                "\nThis plan does not show what happens to Homebrew. Applying can also install, upgrade or \
+                 remove Homebrew packages.\n",
+            ),
+            Homebrew::Compared(changes) if changes.can_update_first => text.push_str(
+                "\nHomebrew can update itself first, and then install newer versions than this plan shows.\n",
+            ),
+            Homebrew::Compared(_) | Homebrew::NotManaged => {}
         }
         text.push_str("\nApply this plan? Only \"yes\" is accepted: ");
         write(output, &text)?;
@@ -198,6 +205,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::homebrew::Changes;
     use crate::nix::StorePath;
 
     const LINUX: &str = "x86_64-linux";
@@ -209,6 +217,7 @@ mod tests {
         machine: Machine,
         old: System,
         new: System,
+        homebrew: Homebrew,
     }
 
     impl Fixture {
@@ -233,6 +242,7 @@ mod tests {
                 },
                 old: system(&root, "a", platform),
                 new: system(&root, "b", platform),
+                homebrew: Homebrew::NotManaged,
                 root,
             };
             link(&fixture.machine.current_system, &fixture.old);
@@ -249,6 +259,7 @@ mod tests {
             let result = self.machine.apply(
                 &self.old,
                 new,
+                &self.homebrew,
                 "the plan\n",
                 &mut answer.as_bytes(),
                 &mut output,
@@ -319,7 +330,7 @@ mod tests {
         let (result, output) = fixture.apply("yes\n");
 
         assert_eq!(result, Ok(()));
-        assert!(output.contains("does not show Homebrew"), "{output}");
+        assert!(!output.contains("Homebrew"), "{output}");
         let new = fixture.new.root.path();
         let ran = fixture.ran();
         assert_eq!(ran.len(), 2, "{ran:?}");
@@ -386,14 +397,47 @@ mod tests {
 
     #[test]
     fn a_running_nix_darwin_system_can_be_applied_again_for_homebrew() {
-        let fixture = Fixture::new(DARWIN);
+        let mut fixture = Fixture::new(DARWIN);
+        fixture.homebrew = Homebrew::NotCompared("it is broken".to_owned());
 
         let (result, output) = fixture.apply_system(&fixture.old, "yes\n");
 
         assert_eq!(result, Ok(()));
-        assert!(output.contains("does not show Homebrew"), "{output}");
+        assert!(
+            output.contains("does not show what happens to Homebrew"),
+            "{output}"
+        );
         assert!(!output.contains("next boot"), "{output}");
         assert_eq!(fixture.ran().len(), 2);
+    }
+
+    #[test]
+    fn a_running_nix_darwin_system_that_changes_nothing_is_not_applied_again() {
+        let mut fixture = Fixture::new(DARWIN);
+        fixture.homebrew = Homebrew::Compared(Changes::default());
+
+        let (result, output) = fixture.apply_system(&fixture.old, "yes\n");
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(output, "the plan\n");
+        assert!(fixture.ran().is_empty());
+    }
+
+    #[test]
+    fn it_warns_when_homebrew_can_install_newer_versions_than_the_plan_shows() {
+        let mut fixture = Fixture::new(DARWIN);
+        fixture.homebrew = Homebrew::Compared(Changes {
+            can_update_first: true,
+            ..Changes::default()
+        });
+
+        let (result, output) = fixture.apply("no\n");
+
+        assert!(result.is_err());
+        assert!(
+            output.contains("newer versions than this plan shows"),
+            "{output}"
+        );
     }
 
     #[test]

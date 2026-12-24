@@ -12,6 +12,8 @@ mod check;
 mod contents;
 #[path = "../src/diff.rs"]
 mod diff;
+#[path = "../src/homebrew.rs"]
+mod homebrew;
 #[path = "../src/nix.rs"]
 mod nix;
 #[path = "../src/redact.rs"]

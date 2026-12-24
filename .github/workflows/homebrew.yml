@@ -1,0 +1,26 @@
+# Compares the Homebrew part of a plan with what Homebrew then really does, on a Mac that is thrown
+# away. Homebrew changes often, and what it prints is not a fixed format. It runs only when started by
+# hand, because Macs take a lot of runner time.
+name: Homebrew
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    name: Compare
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read # to check out this repo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/compare-homebrew.sh

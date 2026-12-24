@@ -52,7 +52,10 @@ If you don't name a system, tack looks for one with your machine's host name, as
 `tack apply` is the only command that changes your running system. It switches only if you type
 `yes`, and may ask for your password.
 
-**On a Mac**, switching can also upgrade or remove Homebrew packages. The plan does not show those yet.
+**On a Mac**, switching can also install, upgrade or remove Homebrew packages, if nix-darwin manages them.
+The plan shows those too. Making a plan never changes or updates Homebrew, so if your settings let Homebrew
+update itself when you switch, it can install newer versions than the plan shows. The plan says when that
+can happen, and when it could not check something.
 
 **On NixOS**, `tack apply` cannot switch to a 25.11 system, because that release has no way to switch to
 one that is already built. Comparing still works.
@@ -76,6 +79,7 @@ system itself. A package or folder counts once, however many of its files change
 | Dependencies | The same for everything else the system needs, such as libraries |
 | Config files and scripts | The lines that changed, including in systemd and launchd services |
 | Rebuilds | Packages that were built again at the same version |
+| Homebrew | Which taps, formulae, casks and Mac App Store apps are added, removed or upgraded, when you compare with the running system |
 
 **Check a plan before you share it.** tack hides values that look like passwords, tokens and keys, in
 files, names and error messages. It works by guessing and can miss some. It hides nothing in what Nix
@@ -87,7 +91,8 @@ prints in your terminal during a build, or in what your system prints while `tac
 - **The contents of new and removed files**, which are only named today
 - **What changed in the manuals** of NixOS, nix-darwin and Home Manager, which are only counted
 - **What changed inside a package** that was rebuilt at the same version
-- **Homebrew versions**
+- **Homebrew's own changes to its services and links**, and the new versions of Mac App Store apps you add
+- **VS Code extensions, Go packages and Cargo crates** that Homebrew installs, which are only mentioned
 - **Which option** in your configuration caused a change
 
 ## Working on tack
