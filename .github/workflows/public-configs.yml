@@ -1,19 +1,12 @@
 # Compares versions of other people's public systems, to find what our own tests miss. This builds
 # code from strangers, so the job has no secrets and a token that can only read. It is not part of
-# Check, so a config that stops building cannot block a merge. The logs are public: they show counts,
+# Check, so a config that stops building cannot block a merge, and it runs only when started by hand,
+# because the Macs take a lot of runner time. The logs are public: they show counts,
 # and never a plan.
 name: Public configs
 
 on:
-  schedule:
-    - cron: "17 4 * * 1"
   workflow_dispatch:
-  pull_request:
-    paths:
-      - .github/workflows/public-configs.yml
-      - scripts/compare-public-config.sh
-      - tests/public_configs.rs
-      - tests/support/check.rs
 
 permissions: {}
 
