@@ -12,6 +12,11 @@ not run `tack apply`, because people run it against the machine they are using.
 If tack cannot finish a comparison, it must fail and say why. It must never print "no changes" or
 leave something out, because people decide whether to switch from what it shows.
 
+`README.md` is for people who use tack, so keep it short and in plain words. Rules for AI go here, and how
+the code works goes in the code. When a change affects what the plan shows, update the README's "Reading
+a plan" and "Not in the plan yet" lists, because Adam uses them to track what is covered. If it changes
+how the plan looks, update `docs/plan.png` too.
+
 When a PR is finished, take it out of draft and turn on auto-merge, so GitHub merges it once `Check`
 passes. GitHub refuses auto-merge once every check has finished, so leaving draft starts `Check`
 again: if it refuses, retry a few seconds later. Do not wait for Adam's approval: any file may
