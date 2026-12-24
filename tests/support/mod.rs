@@ -25,7 +25,7 @@ impl Fixture {
         let root = fs::canonicalize(root).unwrap();
         // Links, because running a script that a test has just written can fail with "text file busy".
         let stand_ins = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support");
-        for command in ["nix", "nix-store"] {
+        for command in ["nix", "nix-store", "scutil"] {
             symlink(stand_ins.join(command), root.join("bin").join(command)).unwrap();
         }
         Self { root }
@@ -145,17 +145,21 @@ impl Fixture {
         fs::write(self.root.join("answers/built.fail"), "").unwrap();
     }
 
+    /// Sets which systems the flake in the current folder has. Until then, reading it fails.
+    pub fn flake_has_systems(&self, names: &[&str]) {
+        write_lines(&self.root.join("answers/systems"), names);
+    }
+
     pub fn fail_update(&self) {
         fs::write(self.root.join("answers/update.fail"), "").unwrap();
     }
 
-    /// Runs `tack update` in `folder`.
-    pub fn update(&self, folder: &Path) -> Outcome {
+    pub fn run_in(&self, folder: &Path, args: &[&str]) -> Outcome {
         let mut tack = tack();
         tack.0
             .current_dir(folder)
             .env("PATH", self.root.join("bin"))
-            .arg("update");
+            .args(args);
         tack.run_to_end()
     }
 

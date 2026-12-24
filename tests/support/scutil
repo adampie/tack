@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stands in for the macOS command that prints the host name.
+if [ "$*" != "--get LocalHostName" ]; then
+  echo "unexpected call: scutil $*" >&2
+  exit 1
+fi
+echo "this-machine"

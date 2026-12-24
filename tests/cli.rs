@@ -315,6 +315,25 @@ fn a_changed_activation_script_is_shown() {
 }
 
 #[test]
+fn the_closing_count_includes_files_of_the_system_itself() {
+    let fixture = Fixture::new();
+    fixture.file_inside("nixos-system-demo-25.11#old", "activate", "echo one\n");
+    fixture.file_inside("nixos-system-demo-25.11#old", "gone", "");
+    fixture.file_inside("nixos-system-demo-25.11#new", "activate", "echo two\n");
+    fixture.file_inside("nixos-system-demo-25.11#new", "fresh", "");
+    let old = fixture.system_with_profile("old", "shared", &[], &[]);
+    let new = fixture.system_with_profile("new", "shared", &[], &[]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    // The changes are the system and its activation script.
+    assert!(
+        shown.contains("Plan: 1 to add, 2 to change, 1 to remove."),
+        "{shown}"
+    );
+}
+
+#[test]
 fn a_script_that_only_points_at_an_updated_package_is_counted_and_not_shown() {
     let fixture = Fixture::new();
     let script = |version| format!("exec {}/bin/tool\n", fixture.store_path(version).display());
@@ -453,11 +472,56 @@ fn colours_mark_added_removed_and_changed() {
 }
 
 #[test]
-fn applying_anything_but_one_system_is_an_error() {
-    for systems in [&[][..], &["./old", "./new"]] {
-        let error = tack().args(&["apply"]).args(systems).run_to_end().failure();
-        assert!(error.contains("apply expects one system"), "{error}");
+fn applying_more_than_one_system_is_an_error() {
+    let error = tack()
+        .args(&["apply", "./old", "./new"])
+        .run_to_end()
+        .failure();
+    assert!(error.contains("apply expects one system"), "{error}");
+}
+
+#[test]
+fn plan_compares_like_tack_without_a_command() {
+    let fixture = Fixture::new();
+    let old = fixture.system("old", &["hello-0.0.1"], &[]);
+    let new = fixture.system("new", &["hello-0.0.3"], &[]);
+    let args = ["plan", old.to_str().unwrap(), new.to_str().unwrap()];
+
+    let shown = fixture.run_in(&old, &args).success();
+
+    assert_eq!(shown, fixture.compare(&old, &new).success());
+}
+
+#[test]
+fn a_flake_without_a_system_for_this_machine_is_an_error() {
+    let fixture = Fixture::new();
+    let folder = fixture.flake_folder();
+    for command in ["plan", "apply"] {
+        fixture.flake_has_systems(&[]);
+        let error = fixture.run_in(&folder, &[command]).failure();
+        assert!(error.contains("has no system for this"), "{error}");
+
+        fixture.flake_has_systems(&["not-this-machine"]);
+        let error = fixture.run_in(&folder, &[command]).failure();
+        assert!(error.contains("It has not-this-machine."), "{error}");
     }
+}
+
+#[test]
+fn a_flake_that_cannot_be_read_is_an_error() {
+    let fixture = Fixture::new();
+    let folder = fixture.flake_folder();
+    for command in ["plan", "apply"] {
+        let error = fixture.run_in(&folder, &[command]).failure();
+        assert!(error.contains("the flake is broken"), "{error}");
+        assert!(error.contains("cannot read the flake"), "{error}");
+    }
+}
+
+#[test]
+fn a_mistyped_command_is_an_error() {
+    let error = tack().args(&["pln"]).run_to_end().failure();
+    assert!(error.contains("\"pln\" is not a tack command"), "{error}");
 }
 
 #[test]
@@ -465,7 +529,7 @@ fn an_update_changes_the_lock_file_of_the_flake_in_this_folder() {
     let fixture = Fixture::new();
     let folder = fixture.flake_folder();
 
-    let shown = fixture.update(&folder).success();
+    let shown = fixture.run_in(&folder, &["update"]).success();
 
     assert!(shown.contains("flake.lock is up to date"), "{shown}");
     let lock_file = std::fs::read_to_string(folder.join("flake.lock")).unwrap();
@@ -478,7 +542,7 @@ fn an_update_that_fails_is_an_error() {
     let folder = fixture.flake_folder();
     fixture.fail_update();
 
-    let error = fixture.update(&folder).failure();
+    let error = fixture.run_in(&folder, &["update"]).failure();
 
     assert!(error.contains("the update is broken"), "{error}");
     assert!(error.contains("cannot update flake.lock"), "{error}");

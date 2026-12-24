@@ -56,6 +56,10 @@ fn render_with(paint: &Paint, diff: &Diff) -> String {
         system.old,
         system.new
     )];
+    let mut totals = Totals {
+        change: 1,
+        ..Totals::default()
+    };
     match &system.contents {
         Contents::Same => {}
         Contents::Skipped(why) => lines.push(format!(
@@ -66,14 +70,11 @@ fn render_with(paint: &Paint, diff: &Diff) -> String {
             lines.push(String::new());
             lines.push(format!("  {} system_files = {{", paint.symbol('~')));
             render_files(paint, files, 6, &mut lines);
+            totals.count_files(files);
             lines.push("    }".to_owned());
         }
     }
     lines.push(String::new());
-    let mut totals = Totals {
-        change: 1,
-        ..Totals::default()
-    };
     for (title, section) in [
         ("packages", &diff.packages),
         ("user_packages", &diff.user_packages),
@@ -103,7 +104,21 @@ struct Totals {
     remove: usize,
 }
 
+/// Counts each line marked with a symbol directly inside a block, and the system itself. The files
+/// inside one dependency are details of that dependency, so they are not counted again.
 impl Totals {
+    fn count_files(&mut self, files: &BTreeMap<String, FileChange>) {
+        for change in files.values() {
+            match change {
+                FileChange::Added => self.add += 1,
+                FileChange::Removed => self.remove += 1,
+                FileChange::Link(..) | FileChange::Other(_) | FileChange::Text(..) => {
+                    self.change += 1;
+                }
+            }
+        }
+    }
+
     fn count(&mut self, section: &Section) {
         for change in section.changes.values() {
             match change {
