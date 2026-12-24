@@ -5,6 +5,8 @@ name: Homebrew
 
 on:
   workflow_dispatch:
+  push:
+    branches: [claude/project-thread-j7dooj]
 
 permissions: {}
 
@@ -23,4 +25,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: |
+          brew install --quiet mas
+          for command in list outdated; do echo "== mas $command"; mas $command; echo "status $?"; done
+        continue-on-error: true
+      - run: |
+          brew list --cask --versions; brew outdated --cask --greedy-auto-updates --json=v2 $(brew list --cask | head -n 5) | head -n 30
+        continue-on-error: true
       - run: scripts/compare-homebrew.sh
