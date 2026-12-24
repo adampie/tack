@@ -464,6 +464,22 @@ fn many_large_files_that_share_a_name_are_compared_quickly() {
 }
 
 #[test]
+fn a_changed_manual_is_counted_without_its_text() {
+    let fixture = Fixture::new();
+
+    let shown = fixture
+        .compare_file("nixos-manual-html", "old option\n", "new option\n")
+        .success();
+
+    assert!(
+        shown.contains("# rebuilt, changes to the manual not shown"),
+        "{shown}"
+    );
+    assert!(!shown.contains("option"), "{shown}");
+    assert!(shown.contains("2 to change"), "{shown}");
+}
+
+#[test]
 fn a_file_that_cannot_be_read_is_an_error() {
     let fixture = Fixture::new();
     let old = fixture.system("old", &[], &["app.conf#old"]);
