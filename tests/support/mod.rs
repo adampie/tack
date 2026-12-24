@@ -1,6 +1,8 @@
 //! Runs tack against a store made of plain folders, with stand-ins for `nix` and `nix-store` that
 //! answer from files. Stand-ins can also fail in the ways a real one rarely does.
 
+#![allow(dead_code, reason = "each test file uses only some of this")]
+
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
