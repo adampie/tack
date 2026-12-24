@@ -31,6 +31,10 @@ read_only() {
     absent "tack must never roll back or garbage-collect a system" -e "$never"
 }
 
+fuzz_clippy() {
+  RUSTFLAGS="--cfg fuzzing" cargo clippy --manifest-path fuzz/Cargo.toml --locked -- -D warnings
+}
+
 workflows() {
   local zizmor_version="1.33.1"
   local args=(--persona=auditor)
@@ -52,6 +56,7 @@ package() {
 
 check "format" cargo fmt --all --check
 check "clippy" cargo clippy --all-targets --locked -- -D warnings
+check "fuzz clippy" fuzz_clippy
 # The property tests make up the same cases every time here, so a pull request cannot fail by chance.
 # scripts/fuzz.sh tries new ones.
 check "tests" env PROPTEST_RNG_SEED=1 cargo test --locked

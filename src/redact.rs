@@ -85,7 +85,8 @@ pub fn redact(file: &str, lines: &[String]) -> Vec<String> {
 /// What the lines so far say about the next one.
 #[derive(Default)]
 struct Redactor {
-    /// Whether the text starts like JSON, which has no sections. It is `None` before the first line.
+    /// Whether the text starts like JSON, where `["token"]` is a list and not a section. It is `None`
+    /// before the first line.
     is_json: Option<bool>,
     in_key_block: bool,
     /// Where the text is inside a section with a sensitive name.
@@ -127,8 +128,9 @@ impl Redactor {
             }
             self.section = None;
         }
-        let is_sensitive_section =
-            !is_json && is_section_header(line) && find_word(line, SENSITIVE_WORDS).is_some();
+        let is_sensitive_section = !(is_json && line.contains(['"', '\'']))
+            && is_section_header(line)
+            && find_word(line, SENSITIVE_WORDS).is_some();
         if is_sensitive_section {
             self.section = Some(Nesting::default());
         }
@@ -160,10 +162,10 @@ impl Redactor {
             }
             return hide_line(line);
         }
-        let line = hide_url_password(line);
         if is_sensitive_section {
-            return hide_random_words(&line);
+            return hide_shapes(line);
         }
+        let line = hide_url_password(line);
         let (shown, still_open) = hide_named_value(&line, &words);
         self.open.extend(still_open);
         hide_random_words(&shown)
@@ -663,13 +665,21 @@ fn is_login_setting(before: &str, name: &str, value: &str) -> bool {
         && (LOGIN_SETTINGS.contains(&first) || is_pam_actions)
 }
 
-/// Hides the password in `scheme://user:password@host`.
+/// Hides what looks like a secret by itself, whatever its name is.
+pub fn hide_shapes(text: &str) -> String {
+    hide_random_words(&hide_url_password(text))
+}
+
+/// Hides the password in `scheme://user:password@host`, and the token in `https://token@host`.
 fn hide_url_password(line: &str) -> String {
     let mut shown = String::new();
     let mut rest = line;
     while let Some(at) = rest.find("://") {
         let (before, after) = rest.split_at(at + 3);
         shown.push_str(before);
+        let is_http = ["http://", "https://"]
+            .iter()
+            .any(|end| before.ends_with(end));
         let end = after
             .find(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\''))
             .unwrap_or(after.len());
@@ -678,6 +688,9 @@ fn hide_url_password(line: &str) -> String {
             Some((login, host)) if login.contains(':') => {
                 let user = login.split(':').next().unwrap_or_default();
                 shown.push_str(&format!("{user}:{HIDDEN}@{host}"));
+            }
+            Some((login, host)) if is_http && login != "git" => {
+                shown.push_str(&format!("{HIDDEN}@{host}"));
             }
             _ => shown.push_str(host),
         }
@@ -767,6 +780,10 @@ mod tests {
                 "Environment=\"API_KEY=abc\"",
                 "Environment=\"API_KEY=(sensitive value)",
             ),
+            (
+                "url = https://hunter2@example.org/x",
+                "url = https://(sensitive value)@example.org/x",
+            ),
             ("psk=correct horse battery", "psk=(sensitive value)"),
             (
                 "url = https://me:hunter2@example.org/x",
@@ -798,6 +815,7 @@ mod tests {
             "passwd:    files systemd",
             r#"{"nixpkgsRevision":"0123456789abcdef0123456789abcdef01234567"}"#,
             "worker_processes 4;",
+            "url = git+ssh://me@example.org/x https://git@example.org",
             "export XDG_CONFIG_DIRS=/etc/xdg:/run/current-system/sw/etc/xdg",
             "url = https://example.org:8443/a@b",
         ] {
@@ -864,6 +882,7 @@ mod tests {
             "{\n  \"name\": \"DB_PASSWORD\",\n  \"type\": \"env\",\n  \"value\": \"hunter2\"\n}",
             // Sections of TOML and INI files.
             "[secrets.db]\nuser = \"hunter2\"\nkeys = [\n  [\"hunter2\"]\n]\n[server]",
+            "{\n[credentials]\nuser = hunter2\n[server]",
             "[credentials] # note\nuser = hunter2\n\n# don't\nname = hunter2\n[server]",
             // XML.
             "<password>\nhunter2\n</password>",

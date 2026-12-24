@@ -19,7 +19,8 @@ leave something out, because people decide whether to switch from what it shows.
 
 The property tests (`src/contents/properties.rs`, `tests/properties.rs`) check these rules on made-up
 systems and files. `scripts/check.sh` runs a fixed set, and the Fuzz workflow tries new ones every week.
-When it finds a failure, fix the code and add the case it prints as an ordinary test.
+`scripts/fuzz-guided.sh` looks harder at one part, and starting the Fuzz workflow by hand runs that on
+many machines. When any of them fails, fix the code and add the case it prints as an ordinary test.
 
 `README.md` is for people who use tack, so keep it short and in plain words. Rules for AI go here, and how
 the code works goes in the code. When a change affects what the plan shows, update the README's "Reading

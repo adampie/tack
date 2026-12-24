@@ -10,8 +10,9 @@ use similar::{Algorithm, DiffTag, capture_diff_slices, group_diff_ops};
 use crate::nix::{StorePath, System, USER_PROFILES};
 use crate::redact::redact;
 
-#[cfg(test)]
-mod properties;
+#[cfg(any(test, fuzzing))]
+#[path = "contents/properties.rs"]
+pub mod properties;
 
 const MAX_FILES: usize = 5000;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -420,7 +421,8 @@ impl Side<'_> {
             if self.other.closure.contains(path) {
                 path.path().to_owned()
             } else if self.rebuilt.contains(path.full_name()) {
-                format!("/nix/store/…-{}", path.full_name())
+                // The extra mark is for names without a version, which would look like the other kind.
+                format!("/nix/store/…=-{}", path.full_name())
             } else {
                 format!("/nix/store/…-{}", path.name_and_output())
             }
