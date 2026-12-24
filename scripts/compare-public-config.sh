@@ -70,9 +70,15 @@ compare() {
     exit 1
   fi
 }
-SECONDS=0
-compare plan "$work/old" "$work/new"
-echo "tack took $SECONDS seconds."
+# Twice, because the first run also waits for the disk.
+TIMEFORMAT="tack took %R seconds, %U of them computing."
+time compare plan "$work/old" "$work/new"
+time compare plan "$work/old" "$work/new"
+# TEMPORARY: the same on main, without this branch's speed fix.
+before=$(nix build --no-link --print-out-paths github:adampie/tack/65a20eb 2>/dev/null)
+TIMEFORMAT="main took %R seconds, %U of them computing."
+time "$before/bin/tack" plan "$work/old" "$work/new" </dev/null >"$work/before" 2>/dev/null
+cmp -s "$work/before" "$work/plan" && echo "main prints the same plan" || echo "main prints another plan"
 compare back "$work/new" "$work/old"
 compare same "$work/new" "$work/new"
 compare flake "github:$repo/$old#$host" "github:$repo/$new#$host"

@@ -36,14 +36,14 @@ jobs:
           # NixOS, small.
           - repo: ironicbadger/nix-config
             host: forgejo
-            old: 75bff4762fa1ec878ba94d8f75704a323d034b6e
-            new: ad9b315379301c4992d2531710050cb64881e84b
+            old: a62f0e6404c7af4712d0cafd783c1693d870ce64
+            new: 1512bf478a54edec822208f41562b4a60bc18d13
             runner: ubuntu-latest
           - repo: LongerHV/nixos-configuration
             host: isildur
             old: 640353cecb7a588c6d4aadfa3c5268392b486788
             new: c8176cf8ce86eaebcd6424ad7954ef9b747deb1f
-            runner: ubuntu-latest
+            runner: ubuntu-24.04-arm
           # NixOS servers.
           - repo: NixOS/infra
             host: caliban
@@ -69,19 +69,19 @@ jobs:
           # nix-darwin, small.
           - repo: ironicbadger/nix-config
             host: nauvis
-            old: 75bff4762fa1ec878ba94d8f75704a323d034b6e
-            new: ad9b315379301c4992d2531710050cb64881e84b
+            old: 7cc993d0967676786c4c7a9f80c91a04bfa5bc27
+            new: 1512bf478a54edec822208f41562b4a60bc18d13
             runner: macos-latest
           - repo: NixOS/infra
-            host: crunchy-frog
-            old: 731226916c0dd405cfaf92b97c2c1ba855f464e0
+            host: bootstrap
+            old: c5cd60b8664ce338728c4f68aa8a2ede1bcd2a6d
             new: 62c67c2eb2ba57ea4a91cba60fbc8892a31424ac
             runner: macos-latest
           # nix-darwin with Home Manager, larger.
-          - repo: lovesegfault/nix-config
-            host: poincare
-            old: 3ad5c3e81b5b6db80ebf0ccc1f57687ba2269953
-            new: 7484627f5c26496de17114d5dbcef94ef2e9779c
+          - repo: mitchellh/nixos-config
+            host: macbook-pro-m1
+            old: 0c5953b7c98a57bd3d0139284f0d675b6808ce6d
+            new: 40d483d74cf48d64379fc9a857237ee18c519ff4
             runner: macos-latest
           - repo: AlexNabokikh/nix-config
             host: PL-OLX-KCGXHGK3PY
