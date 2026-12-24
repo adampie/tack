@@ -253,6 +253,10 @@ fn compare_entries(
             } else {
                 Mode::NotExecutable
             });
+            if old == new {
+                // It can still name a path that only one of the systems has.
+                return mode.map(|mode| FileChange::Text(Vec::new(), Some(mode)));
+            }
             let text = |bytes| {
                 std::str::from_utf8(bytes)
                     .ok()
