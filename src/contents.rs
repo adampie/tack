@@ -10,11 +10,16 @@ use similar::{Algorithm, DiffTag, capture_diff_slices, group_diff_ops};
 use crate::nix::{StorePath, System, USER_PROFILES};
 use crate::redact::redact;
 
+#[cfg(test)]
+mod properties;
+
 const MAX_FILES: usize = 5000;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const CONTEXT_LINES: usize = 2;
 /// JSON is often generated as one long line, which is unreadable as a diff.
 const LONG_LINE: usize = 200;
+/// Indenting without a limit would make a line of nothing but brackets grow to gigabytes.
+const MAX_INDENT: usize = 50;
 
 /// A folder of links to packages, as the user profiles are. Comparing those would repeat every file
 /// of every changed package.
@@ -77,12 +82,10 @@ pub fn is_generated(path: &StorePath) -> Result<bool, String> {
 /// Compares generated store paths that share a name. `old` and `new` hold only the paths that the
 /// other system lacks.
 pub fn compare(
-    systems: (&System, &System),
+    systems: &Systems,
     old: &[&StorePath],
     new: &[&StorePath],
 ) -> Result<Contents, String> {
-    let old_side = Side::new(systems.0, systems.1);
-    let new_side = Side::new(systems.1, systems.0);
     let name = old.first().map_or("", |path| path.name());
     if name == SYSTEM_PROFILE || USER_PROFILES.contains(&name) {
         return Ok(Contents::Skipped("links to packages not compared"));
@@ -90,7 +93,8 @@ pub fn compare(
     let (Some(mut old), Some(mut new)) = (read_trees(old)?, read_trees(new)?) else {
         return Ok(Contents::Skipped("too large to compare"));
     };
-    let changes = |old: &Tree, new: &Tree| compare_trees(name, (&old_side, old), (&new_side, new));
+    let changes =
+        |old: &Tree, new: &Tree| compare_trees(name, (&systems.old, old), (&systems.new, new));
     // Several paths can share a name. Set aside the ones that match, and compare the rest only when
     // it is clear which belong together.
     old.retain(|old| {
@@ -196,12 +200,8 @@ fn compare_trees(
         .filter_map(|inside| {
             let change = match (old.get(inside), new.get(inside)) {
                 (Some(old), Some(new)) => {
-                    let name = match inside.rsplit_once('/') {
-                        Some((_, name)) => name,
-                        None if inside.is_empty() => store_name,
-                        None => inside,
-                    };
-                    compare_entries(name, (old_side, old), (new_side, new))?
+                    let file = format!("{store_name}/{inside}");
+                    compare_entries(&file, (old_side, old), (new_side, new))?
                 }
                 (Some(_), None) => FileChange::Removed,
                 (None, _) => FileChange::Added,
@@ -212,7 +212,7 @@ fn compare_trees(
 }
 
 fn compare_entries(
-    name: &str,
+    file: &str,
     (old_side, old): (&Side, &Entry),
     (new_side, new): (&Side, &Entry),
 ) -> Option<FileChange> {
@@ -251,7 +251,7 @@ fn compare_entries(
                     mode.map(|mode| FileChange::Text(Vec::new(), Some(mode)))
                 };
             };
-            let lines = compare_text(name, (old_side, old), (new_side, new));
+            let lines = compare_text(file, (old_side, old), (new_side, new));
             if !lines.is_empty() || mode.is_some() {
                 Some(FileChange::Text(lines, mode))
             } else if old_side.key(old) != new_side.key(new) {
@@ -265,7 +265,7 @@ fn compare_entries(
 }
 
 fn compare_text(
-    name: &str,
+    file: &str,
     (old_side, old): (&Side, &str),
     (new_side, new): (&Side, &str),
 ) -> Vec<Line> {
@@ -284,7 +284,7 @@ fn compare_text(
             .iter()
             .map(|line| side.show(line))
             .collect();
-        redact(name, &lines)
+        redact(file, &lines)
     };
     let (old, new) = (shown(old_side, old), shown(new_side, new));
 
@@ -328,7 +328,9 @@ fn split_json(line: &str) -> Vec<String> {
     let mut depth = 0_usize;
     let mut in_string = false;
     let mut escaped = false;
-    let start_line = |lines: &mut Vec<String>, depth: usize| lines.push("  ".repeat(depth));
+    let start_line = |lines: &mut Vec<String>, depth: usize| {
+        lines.push("  ".repeat(depth.min(MAX_INDENT)));
+    };
     for c in line.chars() {
         let structural = !in_string;
         if structural && matches!(c, '}' | ']') {
@@ -352,24 +354,53 @@ fn split_json(line: &str) -> Vec<String> {
     lines
 }
 
+/// The two systems whose files are compared.
+pub struct Systems<'a> {
+    old: Side<'a>,
+    new: Side<'a>,
+}
+
+impl<'a> Systems<'a> {
+    pub fn new(old: &'a System, new: &'a System) -> Self {
+        let only_in = |own: &'a System, other: &System| -> BTreeSet<&'a str> {
+            own.closure
+                .iter()
+                .filter(|path| !other.closure.contains(path))
+                .map(StorePath::full_name)
+                .collect()
+        };
+        let rebuilt: BTreeSet<&str> = &only_in(old, new) & &only_in(new, old);
+        let side = |own, other| Side {
+            own,
+            other,
+            rebuilt: rebuilt.clone(),
+        };
+        Self {
+            old: side(old, new),
+            new: side(new, old),
+        }
+    }
+}
+
 /// One of the two systems, which knows the store paths that its files refer to.
 struct Side<'a> {
     own: &'a System,
     other: &'a System,
+    /// The names and versions that both systems have, but built differently.
+    rebuilt: BTreeSet<&'a str>,
 }
 
-impl<'a> Side<'a> {
-    fn new(own: &'a System, other: &'a System) -> Self {
-        Self { own, other }
-    }
-
+impl Side<'_> {
     /// Text for comparing. A store path that the other system lacks becomes its bare name, because
     /// the plan lists that path as a change already. Without this, one new glibc would show every
-    /// script as changed.
+    /// script as changed. The version stays when the other system has it too, because then a file
+    /// that names another version was changed itself.
     fn key(&self, text: &str) -> String {
         self.replace_store_paths(text, |path| {
             if self.other.closure.contains(path) {
                 path.path().to_owned()
+            } else if self.rebuilt.contains(path.full_name()) {
+                format!("/nix/store/…-{}", path.full_name())
             } else {
                 format!("/nix/store/…-{}", path.name_and_output())
             }

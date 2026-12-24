@@ -9,3 +9,6 @@ publish = false
 
 [dependencies]
 similar = { version = "3.3.0", default-features = false, features = ["text"] }
+
+[dev-dependencies]
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }

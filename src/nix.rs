@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const HASH_LENGTH: usize = 32;
+/// The longest name Nix allows after the hash and its dash.
+const MAX_NAME_LENGTH: usize = 211;
 
 /// What Home Manager and `users.users.<name>.packages` name the profiles they build.
 pub const USER_PROFILES: &[&str] = &["home-manager-path", "user-environment"];
@@ -233,6 +235,7 @@ impl System {
         let base = text.strip_prefix(self.store())?;
         let is_name = |c: char| c.is_ascii_alphanumeric() || "+-._?=".contains(c);
         let longest = base.find(|c| !is_name(c)).unwrap_or(base.len());
+        let longest = longest.min(HASH_LENGTH + 1 + MAX_NAME_LENGTH);
         (HASH_LENGTH + 2..=longest)
             .rev()
             .filter_map(|length| StorePath::parse(&text[..self.store().len() + length]).ok())

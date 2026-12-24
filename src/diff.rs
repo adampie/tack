@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::contents::{self, Contents};
+use crate::contents::{self, Contents, Systems};
 use crate::nix::{StorePath, System};
 
 /// How many store paths have each version. `None` is a path without a version in its name.
@@ -58,20 +58,21 @@ impl Diff {
                 .cloned()
                 .collect()
         };
+        let systems = Systems::new(old, new);
         let system = if old.root == new.root {
             None
         } else {
             Some(SystemChange {
                 old: old.root.path().to_owned(),
                 new: new.root.path().to_owned(),
-                contents: contents::compare((old, new), &[&old.root], &[&new.root])?,
+                contents: contents::compare(&systems, &[&old.root], &[&new.root])?,
             })
         };
         Ok(Self {
             system,
-            packages: Section::between((old, new), &old.packages, &new.packages)?,
-            user_packages: Section::between((old, new), &old.user_packages, &new.user_packages)?,
-            dependencies: Section::between((old, new), &dependencies(old), &dependencies(new))?,
+            packages: Section::between(&systems, &old.packages, &new.packages)?,
+            user_packages: Section::between(&systems, &old.user_packages, &new.user_packages)?,
+            dependencies: Section::between(&systems, &dependencies(old), &dependencies(new))?,
         })
     }
 }
@@ -82,7 +83,7 @@ impl Section {
     }
 
     fn between(
-        systems: (&System, &System),
+        systems: &Systems,
         old: &BTreeSet<StorePath>,
         new: &BTreeSet<StorePath>,
     ) -> Result<Self, String> {
@@ -121,7 +122,7 @@ impl Section {
 }
 
 fn compare_contents(
-    systems: (&System, &System),
+    systems: &Systems,
     old: &BTreeSet<&StorePath>,
     new: &BTreeSet<&StorePath>,
 ) -> Result<Option<Contents>, String> {
