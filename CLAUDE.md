@@ -8,9 +8,12 @@ garbage-collect a Nix system, because people run it against the machine they are
 If tack cannot finish a comparison, it must fail and say why. It must never print "no changes" or
 leave something out, because people decide whether to switch from what it shows.
 
-When a PR is finished, take it out of draft and turn on auto-merge, so GitHub merges it once `Check`
-passes. Never merge a PR directly or bypass a rule, because that skips the checks. PRs that touch a
-path in `.github/CODEOWNERS` wait for Adam, because those files decide what `Check` proves.
+When a PR is finished, take it out of draft and turn on auto-merge, so GitHub merges it once the
+required checks pass. Never merge a PR directly or bypass a rule, because that skips the checks.
+
+`Protected files` fails on purpose when a PR touches a path in `.github/CODEOWNERS`, because those
+files decide what the checks prove. Leave that PR for Adam to merge. GitHub's own code-owner rule
+does not stop it, because the PRs open under Adam's account.
 
 Leave publishing to Adam, because a published crate version cannot be deleted. Never discard
 uncommitted work, because there is no other copy. Never commit a secret, because this repo is public.
