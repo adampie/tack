@@ -30,11 +30,11 @@ tack comes as a Nix flake for Apple silicon Macs and for Linux. To run the lates
 installing it:
 
 ```sh
-nix run https://github.com/adampie/tack/archive/main.tar.gz -- .#my-host
+nix run github:adampie/tack -- .#my-host
 ```
 
-`github:adampie/tack` does not work, because this repo uses SHA-256 Git hashes and Nix reads only
-SHA-1 ones. Inside a clone, use `path:.` instead of `.` for the same reason.
+To install it, add `github:adampie/tack` as a flake input and put its `packages.<system>.default` in
+`environment.systemPackages`.
 
 ## What the diff shows
 
