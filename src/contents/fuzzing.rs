@@ -182,8 +182,10 @@ fn store_path(store: &str, bytes: &mut Bytes) -> StorePath {
 pub fn systems(data: &[u8], check: impl Fn(&str, &System, &System)) {
     let folder = std::env::temp_dir().join(format!("tack-fuzz-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
-    fs::create_dir_all(&folder).unwrap();
-    let store = folder.to_str().unwrap();
+    // Plans only show the hashes of paths in a folder with this name, like the one in `/nix/store`.
+    let store = folder.join("store");
+    fs::create_dir_all(&store).unwrap();
+    let store = store.to_str().unwrap();
 
     let mut bytes = Bytes(data);
     let old = system(store, "3", &mut bytes);
