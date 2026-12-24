@@ -1,0 +1,11 @@
+/.claude/ @adampie
+/.github/ @adampie
+/CLAUDE.md @adampie
+/REVIEW.md @adampie
+/scripts/ @adampie
+/src/ @adampie
+/tests/ @adampie
+/Cargo.toml @adampie
+/Cargo.lock @adampie
+/rust-toolchain.toml @adampie
+/devenv.* @adampie
