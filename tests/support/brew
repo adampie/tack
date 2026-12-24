@@ -1,0 +1,61 @@
+#!/bin/sh
+# Stands in for the real Homebrew. It answers only the commands that read, exactly as tack must ask
+# them, so a command that could change packages fails the test that runs it.
+prefix="${0%/*}/.."
+answers="$prefix/answers"
+echo "$*" >>"$prefix/brew.log"
+if [ "$HOMEBREW_NO_AUTO_UPDATE" != 1 ] || [ -n "$TACK_TEST_LEAK" ]; then
+  echo "Error: this could update Homebrew, or sees the user's environment" >&2
+  exit 1
+fi
+answer() {
+  if [ -e "$answers/$1.fail" ]; then
+    echo "Warning: something else" >&2
+    echo "Error: $1 is broken" >&2
+    exit 1
+  fi
+  if [ -e "$answers/$1" ]; then /bin/cat "$answers/$1"; else printf '%s' "$2"; fi
+}
+none='{"formulae": [], "casks": []}'
+case "$*" in
+  "info --json=v2 --installed") answer installed "$none" ;;
+  "tap") answer taps "" ;;
+  "bundle cleanup --file=$prefix/Brewfile" | "bundle cleanup --file=${prefix%/bin/..}/Brewfile")
+    answer extra ""
+    [ ! -s "$answers/extra" ] || exit 1
+    ;;
+  "outdated --json=v2 --greedy-auto-updates --cask "*)
+    answer outdated "$none"
+    [ ! -e "$answers/outdated" ] || exit 1
+    ;;
+  "deps --union --full-name --formula "*) answer deps "" ;;
+  "info --json=v2 --formula "* | "info --json=v2 --cask "*)
+    kind=$3
+    shift 3
+    # Homebrew answers nothing when it does not know one of the names.
+    for name in "$@"; do
+      if [ ! -e "$answers/$kind-$(echo "$name" | /usr/bin/tr / +)" ]; then
+        echo "Error: No available formula or cask with the name \"$name\"." >&2
+        exit 1
+      fi
+    done
+    separator=
+    printf '{"formulae": ['
+    if [ "$kind" = --formula ]; then for name in "$@"; do
+      printf '%s' "$separator"
+      /bin/cat "$answers/$kind-$(echo "$name" | /usr/bin/tr / +)"
+      separator=,
+    done; fi
+    printf '], "casks": ['
+    if [ "$kind" = --cask ]; then for name in "$@"; do
+      printf '%s' "$separator"
+      /bin/cat "$answers/$kind-$(echo "$name" | /usr/bin/tr / +)"
+      separator=,
+    done; fi
+    printf ']}'
+    ;;
+  *)
+    echo "Error: unexpected call: brew $*" >&2
+    exit 1
+    ;;
+esac

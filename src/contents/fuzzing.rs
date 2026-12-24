@@ -2,6 +2,7 @@
 //! reach new code and changes those further. See `scripts/fuzz-guided.sh`.
 
 use crate::diff::Diff;
+use crate::homebrew::Homebrew;
 use crate::render::render;
 
 use super::*;
@@ -194,7 +195,7 @@ pub fn systems(data: &[u8], check: impl Fn(&str, &System, &System)) {
     } else {
         system(store, "4", &mut bytes)
     };
-    let plan = render(&Diff::between(&old, &new).unwrap());
+    let plan = render(&Diff::between(&old, &new).unwrap(), &Homebrew::NotManaged);
     check(&plan, &old, &new);
 }
 

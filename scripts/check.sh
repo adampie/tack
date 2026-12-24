@@ -16,7 +16,7 @@ check() {
 absent() {
   local message=$1
   shift
-  grep -rnE "$@" src
+  grep -rnE "$@"
   case $? in
     0) echo "$message (see CLAUDE.md)."; return 1 ;;
     1) return 0 ;;
@@ -27,8 +27,12 @@ absent() {
 read_only() {
   local switch='"([^"]*/)?(sudo|nixos-rebuild|darwin-rebuild|home-manager|nix-env|activate)"|switch-to-configuration'
   local never='nix-collect-garbage|--delete-generations|--rollback|--switch-generation|"(gc|wipe-history)"'
-  absent "Only src/apply.rs may change a system" --exclude=apply.rs "$switch" &&
-    absent "tack must never roll back or garbage-collect a system" -e "$never"
+  local brew='"(install|reinstall|upgrade|uninstall|untap|update|autoremove|link|unlink|pin|unpin|trust|get|--force|--force-cleanup|--zap|--install|--greedy|-g|-f)"'
+  # settings.rs reads the script that activates a system, so it has these names in it.
+  absent "Only src/apply.rs may change a system" --exclude={apply,settings}.rs "$switch" src &&
+    absent "tack must never roll back or garbage-collect a system" -e "$never" src &&
+    absent "src/homebrew/settings.rs may only read files" 'process|Command::' src/homebrew/settings.rs &&
+    absent "A plan must never change Homebrew" "$brew" src/homebrew.rs
 }
 
 fuzz_clippy() {

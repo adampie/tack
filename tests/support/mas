@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stands in for the real mas, and answers only the two commands that read.
+answers="${0%/*}/../answers"
+case "$*" in
+  list | outdated) ;;
+  *) echo "unexpected call: mas $*" >&2; exit 1 ;;
+esac
+if [ -e "$answers/mas-$1.fail" ]; then
+  echo "Error: the App Store is broken" >&2
+  exit 1
+fi
+[ ! -e "$answers/mas-$1" ] || exec /bin/cat "$answers/mas-$1"

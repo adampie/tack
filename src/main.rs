@@ -1,6 +1,7 @@
 mod apply;
 mod contents;
 mod diff;
+mod homebrew;
 mod nix;
 mod redact;
 mod render;
@@ -13,6 +14,7 @@ use std::process::ExitCode;
 
 use apply::Machine;
 use diff::Diff;
+use homebrew::{Homebrew, Mac};
 use nix::System;
 
 const USAGE: &str = "\
@@ -38,7 +40,7 @@ fn main() -> ExitCode {
         Some(word) if target::is_unknown_word(word) => Err(format!(
             "{word:?} is not a tack command, and there is no file or folder with that name\n{USAGE}"
         )),
-        _ => compare(&args).map(|(_, _, plan)| plan),
+        _ => compare(&args).map(|comparison| comparison.plan),
     };
     let written = output.and_then(|text| {
         io::stdout()
@@ -55,7 +57,7 @@ fn main() -> ExitCode {
 }
 
 fn plan(args: &[OsString]) -> Result<String, String> {
-    compare(&or_this_machine(args)?).map(|(_, _, plan)| plan)
+    compare(&or_this_machine(args)?).map(|comparison| comparison.plan)
 }
 
 /// The systems the user named, or else this machine's in the flake in this folder.
@@ -67,12 +69,26 @@ fn or_this_machine(args: &[OsString]) -> Result<Vec<OsString>, String> {
     }
 }
 
-fn compare(args: &[OsString]) -> Result<(System, System, String), String> {
+struct Comparison {
+    old: System,
+    new: System,
+    homebrew: Homebrew,
+    plan: String,
+}
+
+fn compare(args: &[OsString]) -> Result<Comparison, String> {
     let (old, new) = target::parse_args(args, USAGE)?;
     let old = old.read()?;
     let new = new.read()?;
-    let plan = render::render(&Diff::between(&old, &new)?);
-    Ok((old, new, plan))
+    let diff = Diff::between(&old, &new)?;
+    let homebrew = Mac::this().compare(&old, &new);
+    let plan = render::render(&diff, &homebrew);
+    Ok(Comparison {
+        old,
+        new,
+        homebrew,
+        plan,
+    })
 }
 
 fn update(args: &[OsString]) -> Result<String, String> {
@@ -89,11 +105,12 @@ fn apply(args: &[OsString]) -> Result<(), String> {
     if args.len() > 1 {
         return Err(format!("apply expects one system at most\n{USAGE}"));
     }
-    let (old, new, plan) = compare(&or_this_machine(args)?)?;
+    let comparison = compare(&or_this_machine(args)?)?;
     Machine::this().apply(
-        &old,
-        &new,
-        &plan,
+        &comparison.old,
+        &comparison.new,
+        &comparison.homebrew,
+        &comparison.plan,
         &mut io::stdin().lock(),
         &mut io::stdout(),
     )

@@ -4,11 +4,12 @@ use std::io::{self, IsTerminal};
 
 use crate::contents::{Contents, FileChange, Line, Mode};
 use crate::diff::{Change, Diff, Section, Versions};
+use crate::homebrew::{self, Homebrew, Kind, Version};
 use crate::safe;
 
 /// Lays the diff out like an OpenTofu plan, with colours when someone is looking at it.
-pub fn render(diff: &Diff) -> String {
-    render_with(&Paint::for_stdout(), diff)
+pub fn render(diff: &Diff, homebrew: &Homebrew) -> String {
+    render_with(&Paint::for_stdout(), diff, homebrew)
 }
 
 /// Uses OpenTofu's colours: green for added, red for removed and yellow for changed.
@@ -47,9 +48,19 @@ impl Paint {
     }
 }
 
-fn render_with(paint: &Paint, diff: &Diff) -> String {
+fn render_with(paint: &Paint, diff: &Diff, homebrew: &Homebrew) -> String {
     let Some(system) = &diff.system else {
-        return "No changes. Both are the same system.\n".to_owned();
+        if homebrew.stays_the_same() {
+            return "No changes. Both are the same system.\n".to_owned();
+        }
+        let mut lines = vec![
+            "Both are the same system, but applying it can still change Homebrew.".to_owned(),
+            String::new(),
+        ];
+        let mut totals = Totals::default();
+        render_homebrew(paint, homebrew, &mut totals, &mut lines);
+        lines.push(totals.closing_line(paint, homebrew));
+        return lines.join("\n") + "\n";
     };
     let mut lines = vec![format!(
         "  {} system = {} -> {}",
@@ -88,14 +99,97 @@ fn render_with(paint: &Paint, diff: &Diff) -> String {
         lines.push(String::new());
         totals.count(section);
     }
-    lines.push(format!(
-        "{} {} to add, {} to change, {} to remove.",
-        paint.bold("Plan:"),
-        totals.add,
-        totals.change,
-        totals.remove
-    ));
+    render_homebrew(paint, homebrew, &mut totals, &mut lines);
+    lines.push(totals.closing_line(paint, homebrew));
     lines.join("\n") + "\n"
+}
+
+fn render_homebrew(
+    paint: &Paint,
+    homebrew: &Homebrew,
+    totals: &mut Totals,
+    lines: &mut Vec<String>,
+) {
+    let mut notes = Vec::new();
+    match homebrew {
+        Homebrew::NotManaged => return,
+        Homebrew::NotCompared(why) => notes.push(format!(
+            "Homebrew is not compared: {why}. Applying can still install, upgrade or remove \
+             Homebrew packages."
+        )),
+        Homebrew::Compared(changes) => {
+            for section in &changes.sections {
+                render_homebrew_section(paint, section, lines);
+                lines.push(String::new());
+                totals.count_homebrew(section);
+            }
+            notes.extend(changes.notes.iter().map(|note| format!("{note}.")));
+            if changes.can_update_first {
+                notes.push(
+                    "Homebrew can update itself first when you apply, and then install newer \
+                     versions than these."
+                        .to_owned(),
+                );
+            }
+        }
+    }
+    for note in &notes {
+        // A message can have several lines, and only the first would look like a note.
+        let note = safe::message(&note.replace(['\n', '\r'], " "));
+        lines.push(format!("  {} {note}", paint.symbol('!')));
+    }
+    if !notes.is_empty() {
+        lines.push(String::new());
+    }
+}
+
+fn render_homebrew_section(paint: &Paint, section: &homebrew::Section, lines: &mut Vec<String>) {
+    let title = section.title;
+    let hidden = count(section.unchanged, "unchanged element");
+    if section.changes.is_empty() {
+        lines.push(format!(
+            "    {}",
+            paint.dim(&format!("# {title} ({hidden} hidden)"))
+        ));
+        return;
+    }
+    let keys: Vec<String> = section
+        .changes
+        .keys()
+        .map(|key| safe::package(key))
+        .collect();
+    let width = keys
+        .iter()
+        .map(|key| key.chars().count())
+        .max()
+        .unwrap_or(0);
+    lines.push(format!("  {} {title} = {{", paint.symbol('~')));
+    for (key, (name, change)) in keys.iter().zip(&section.changes) {
+        let show = |version: &Version| match version {
+            Version::Known(version) => safe::version(name, version),
+            Version::Words(words) => format!("({words})"),
+        };
+        let (symbol, value) = match &change.kind {
+            Kind::Added(new) => ('+', show(new)),
+            Kind::Removed(old) => ('-', format!("{} -> null", show(old))),
+            Kind::Changed(old, new) if old == new => ('~', show(old)),
+            Kind::Changed(old, new) => ('~', format!("{} -> {}", show(old), show(new))),
+        };
+        let note = change.note.map_or(String::new(), |note| {
+            format!(" {}", paint.dim(&format!("# {note}")))
+        });
+        lines.push(format!(
+            "      {} {key:<width$} = {value}{note}",
+            paint.symbol(symbol)
+        ));
+    }
+    if section.unchanged > 0 {
+        lines.push(format!(
+            "        {}",
+            paint.dim(&format!("# ({hidden} hidden)"))
+        ));
+    }
+    lines.push("    }".to_owned());
 }
 
 #[derive(Default)]
@@ -118,6 +212,30 @@ impl Totals {
                 }
             }
         }
+    }
+
+    fn count_homebrew(&mut self, section: &homebrew::Section) {
+        for change in section.changes.values() {
+            match change.kind {
+                Kind::Added(_) => self.add += 1,
+                Kind::Removed(_) => self.remove += 1,
+                Kind::Changed(..) => self.change += 1,
+            }
+        }
+    }
+
+    fn closing_line(&self, paint: &Paint, homebrew: &Homebrew) -> String {
+        let not_counted = match homebrew {
+            Homebrew::NotCompared(_) => " Homebrew is not counted.",
+            Homebrew::Compared(_) | Homebrew::NotManaged => "",
+        };
+        format!(
+            "{} {} to add, {} to change, {} to remove.{not_counted}",
+            paint.bold("Plan:"),
+            self.add,
+            self.change,
+            self.remove
+        )
     }
 
     fn count(&mut self, section: &Section) {
