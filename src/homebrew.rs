@@ -74,12 +74,10 @@ pub enum Version {
 const UNKNOWN: Version = Version::Words("version not known");
 const TAP: Version = Version::Words("tap");
 
-const DEPENDENCY: &str = "a dependency";
 const MAYBE: &str = "only if a package that changes needs it";
 const OTHER_TAP: &str = "installed again, from another tap";
 const UNVERSIONED: &str = "may be installed again, because it has no version to compare";
 const NEW_TAP: &str = "from a tap that is not on this Mac yet";
-const ZAPPED: &str = "with its settings and data";
 
 impl Homebrew {
     /// Whether applying certainly leaves Homebrew as it is.
@@ -618,20 +616,9 @@ impl<'a> Comparison<'a> {
             extra = BTreeMap::new();
         }
 
-        let zaps = self.programs.settings.cleanup == Cleanup::Zap;
-        for (heading, installed, changes, note) in [
-            (
-                "formulae",
-                &self.installed.formulae,
-                &mut self.formulae,
-                None,
-            ),
-            (
-                "casks",
-                &self.installed.casks,
-                &mut self.casks,
-                zaps.then_some(ZAPPED),
-            ),
+        for (heading, installed, changes) in [
+            ("formulae", &self.installed.formulae, &mut self.formulae),
+            ("casks", &self.installed.casks, &mut self.casks),
         ] {
             for name in extra.remove(heading).unwrap_or_default() {
                 let package = find(installed, &name);
@@ -644,7 +631,7 @@ impl<'a> Comparison<'a> {
                 let version = package.map_or(UNKNOWN, |package| package.installed.clone());
                 let name = package.map_or(name, |package| package.name.clone());
                 let kind = Kind::Removed(version);
-                changes.insert(name, Change { kind, note });
+                changes.insert(name, Change { kind, note: None });
             }
         }
         for name in extra.remove("taps").unwrap_or_default() {
@@ -841,8 +828,7 @@ impl<'a> Comparison<'a> {
                 {
                     continue;
                 }
-                for (name, mut change, package) in self.look_up_new("--cask", &[&name]) {
-                    change.note = change.note.or(Some(DEPENDENCY));
+                for (name, change, package) in self.look_up_new("--cask", &[&name]) {
                     self.casks.entry(name).or_insert(change);
                     casks.extend(package.clone());
                     self.changed_casks.extend(package);
@@ -878,8 +864,7 @@ impl<'a> Comparison<'a> {
             })
             .filter(|name| !self.casks.contains_key(*name))
             .collect();
-        for (name, mut change, package) in self.look_up_new("--formula", &new) {
-            change.note = change.note.or(Some(DEPENDENCY));
+        for (name, change, package) in self.look_up_new("--formula", &new) {
             self.formulae.entry(name).or_insert(change);
             self.changed_formulae.extend(package);
         }

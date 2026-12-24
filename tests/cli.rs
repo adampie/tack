@@ -37,14 +37,13 @@ fn a_changed_system_is_shown_like_an_opentofu_plan() {
     }}
 
   ~ dependencies = {{
-      ~ "openssl"     = "3.3.1" -> "3.3.2"
-      + "pcre2"       = "10.44"
-      ~ "system-path" = (no version) # rebuilt, links to packages not compared
-      - "zlib"        = "1.3" -> null
-        # (1 unchanged element hidden)
+      ~ "openssl" = "3.3.1" -> "3.3.2"
+      + "pcre2"   = "10.44"
+      - "zlib"    = "1.3" -> null
+        # (1 unchanged element and 1 rebuilt link folder hidden)
     }}
 
-Plan: 2 to add, 5 to change, 2 to remove.
+Plan: 2 to add, 4 to change, 2 to remove.
 "#,
         old.display(),
         new.display()
@@ -91,7 +90,7 @@ fn a_removed_package_that_stays_as_a_dependency_is_still_a_removal() {
 
     assert!(shown.contains(r#"- "curl" = "8.0" -> null"#), "{shown}");
     assert!(
-        shown.contains("Plan: 0 to add, 2 to change, 1 to remove."),
+        shown.contains("Plan: 0 to add, 1 to change, 1 to remove."),
         "{shown}"
     );
 }
@@ -265,7 +264,7 @@ fn a_changed_config_file_shows_the_lines_that_changed() {
         .success();
 
     let expected = r#"
-      ~ "app.conf"    = <<-EOT
+      ~ "app.conf" = <<-EOT
             # (1 unchanged line hidden)
             b
             c
@@ -292,7 +291,7 @@ fn changed_added_and_removed_files_in_a_folder_are_shown() {
     let shown = fixture.compare(&old, &new).success();
 
     let expected = r#"
-      ~ "etc"         = {
+      ~ "etc" = {
           + "etc/fresh" = (new file)
           - "etc/gone" = (file) -> null
           ~ "etc/hosts" = <<-EOT
@@ -348,13 +347,12 @@ fn a_script_that_only_points_at_an_updated_package_is_counted_and_not_shown() {
 
     let shown = fixture.compare(&old, &new).success();
 
-    assert!(
-        shown.contains(r#""tool"        = "1.0" -> "2.0""#),
-        "{shown}"
-    );
+    assert!(shown.contains(r#""tool" = "1.0" -> "2.0""#), "{shown}");
     assert!(!shown.contains(r#""start""#), "{shown}");
     assert!(
-        shown.contains("# (1 element with only store paths changed hidden)"),
+        shown.contains(
+            "# (1 element with only store paths changed and 1 rebuilt link folder hidden)"
+        ),
         "{shown}"
     );
 }
@@ -481,7 +479,7 @@ fn a_changed_manual_is_counted_without_its_text() {
             "{shown}"
         );
         assert!(!shown.contains("option"), "{shown}");
-        assert!(shown.contains("3 to change"), "{shown}");
+        assert!(shown.contains("2 to change"), "{shown}");
     }
 }
 
@@ -647,13 +645,174 @@ fn packages_of_users_have_their_own_section() {
         # (1 unchanged element hidden)
     }
 
-  ~ dependencies = {
-      ~ "home-manager-path" = (no version) # rebuilt, links to packages not compared
-      ~ "system-path"       = (no version) # rebuilt, links to packages not compared
-      ~ "user-environment"  = (no version) # rebuilt, links to packages not compared
-    }
+    # dependencies (3 rebuilt link folders hidden)
 "#;
     assert!(shown.contains(expected), "{shown}");
+}
+
+/// Links each file to the same place in a package, as a profile does.
+fn profile_links(fixture: &Fixture, profile: &str, files: &[(&str, &str)]) {
+    for (file, package) in files {
+        let target = fixture.store_path(package).join(file);
+        fixture.link_inside(profile, file, target.to_str().unwrap());
+    }
+}
+
+#[test]
+fn a_link_folder_is_hidden_when_the_changed_packages_explain_it() {
+    let fixture = Fixture::new();
+    let (old_profile, new_profile) = ("system-path#old", "system-path#new");
+    // git was the only one with a manual, so its whole folder was one link.
+    for (package, file) in [
+        ("git-1.0", "share/man/git.1"),
+        ("git-1.0", "bin/shared"),
+        ("fd-1.0", "share/man/fd.1"),
+        ("fd-1.0", "bin/fd"),
+        ("fd-1.0", "bin/shared"),
+        ("jq-1.0", "bin/jq"),
+        ("jq-2.0", "bin/jq"),
+        ("jq-2.0", "bin/jq-more"),
+    ] {
+        fixture.file_inside(package, file, package);
+    }
+    profile_links(
+        &fixture,
+        old_profile,
+        &[
+            ("share/man", "git-1.0"),
+            ("bin/shared", "git-1.0"),
+            ("bin/jq", "jq-1.0"),
+        ],
+    );
+    profile_links(
+        &fixture,
+        new_profile,
+        &[
+            ("share/man/git.1", "git-1.0"),
+            ("share/man/fd.1", "fd-1.0"),
+            ("bin/fd", "fd-1.0"),
+            ("bin/shared", "fd-1.0"),
+            ("bin/jq", "jq-2.0"),
+            ("bin/jq-more", "jq-2.0"),
+        ],
+    );
+    // This is made from the manuals of all packages.
+    fixture.file_inside(old_profile, "share/info/dir", "git\n");
+    fixture.file_inside(new_profile, "share/info/dir", "git fd\n");
+    let old = fixture.system("old", &["git-1.0", "jq-1.0"], &[]);
+    let new = fixture.system("new", &["git-1.0", "jq-2.0", "fd-1.0"], &[]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    assert!(
+        shown.contains("\n    # dependencies (1 rebuilt link folder hidden)\n"),
+        "{shown}"
+    );
+    assert!(shown.contains("Plan: 1 to add, 2 to change"), "{shown}");
+}
+
+#[test]
+fn links_that_change_for_another_reason_are_shown() {
+    let fixture = Fixture::new();
+    for file in ["bin/git", "bin/new", "lib/a", "lib/b"] {
+        fixture.file_inside("git-1.0", file, "");
+    }
+    fixture.file_inside("jq-1.0", "bin/git", "");
+    let old_links = [("bin/git", "git-1.0"), ("lib", "git-1.0")];
+    // Someone else's change must not hide the ones to git.
+    let new_links = [
+        ("bin/git", "jq-1.0"),
+        ("bin/new", "git-1.0"),
+        ("lib/a", "git-1.0"),
+        ("bin/fd", "fd-1.0"),
+    ];
+    profile_links(&fixture, "system-path#old", &old_links);
+    profile_links(&fixture, "system-path#new", &new_links);
+    fixture.file_inside("system-path#old", "etc/own", "one\n");
+    fixture.file_inside("system-path#new", "etc/own", "two\n");
+    let old = fixture.system("old", &["git-1.0", "jq-1.0"], &[]);
+    let new = fixture.system("new", &["git-1.0", "jq-1.0", "fd-1.0"], &[]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    let expected = r#"
+      ~ "system-path" = {
+          ~ "bin/git" = "/nix/store/…-git-1.0/bin/git" -> "/nix/store/…-jq-1.0/bin/git"
+          + "bin/new" = (new file)
+          ~ "etc/own" = <<-EOT
+              - one
+              + two
+            EOT
+          - "lib/b" = (file) -> null
+        }
+"#;
+    assert!(shown.contains(expected), "{shown}");
+}
+
+#[test]
+fn a_link_through_another_profile_is_explained_by_the_package() {
+    let changes = |packages: &[&str]| {
+        let fixture = Fixture::new();
+        for package in ["bat-1.0", "fd-1.0"] {
+            let file = format!("bin/{}", package.split_once('-').unwrap().0);
+            fixture.file_inside(package, &file, "");
+            profile_links(&fixture, "home-manager-path#new", &[(&file, package)]);
+        }
+        profile_links(&fixture, "home-manager-path#old", &[("bin/bat", "bat-1.0")]);
+        for id in ["old", "new"] {
+            let (user, home) = (
+                format!("user-environment#{id}"),
+                format!("home-manager-path#{id}"),
+            );
+            profile_links(&fixture, &user, &[("bin", &home)]);
+            fixture.user_profile(&user, &[&home]);
+        }
+        fixture.user_profile("home-manager-path#old", packages);
+        fixture.user_profile("home-manager-path#new", &["bat-1.0", "fd-1.0"]);
+        let all = ["bat-1.0", "fd-1.0"];
+        let system = |id: &str| {
+            let profiles = [
+                format!("user-environment#{id}"),
+                format!("home-manager-path#{id}"),
+            ];
+            let needed: Vec<&str> = profiles.iter().map(String::as_str).chain(all).collect();
+            fixture.system(id, &[], &needed)
+        };
+        fixture.compare(&system("old"), &system("new")).success()
+    };
+
+    let explained = changes(&["bat-1.0"]);
+    assert!(
+        explained.contains("# dependencies (3 rebuilt link folders hidden)"),
+        "{explained}"
+    );
+    // The profile already needed fd, so no other line says that its link is new.
+    let unexplained = changes(&["bat-1.0", "fd-1.0"]);
+    assert_eq!(
+        unexplained.matches("+ \"bin/fd\" = (new file)").count(),
+        2,
+        "{unexplained}"
+    );
+}
+
+#[test]
+fn link_folders_of_several_users_are_not_mixed_up() {
+    let fixture = Fixture::new();
+    let mut systems = Vec::new();
+    for id in ["old", "new"] {
+        let profiles = [
+            format!("home-manager-path#1{id}"),
+            format!("home-manager-path#2{id}"),
+        ];
+        for profile in &profiles {
+            fixture.user_profile(profile, &["git-1.0"]);
+        }
+        systems.push(fixture.system(id, &[], &[&profiles[0], &profiles[1], "git-1.0"]));
+    }
+
+    let shown = fixture.compare(&systems[0], &systems[1]).success();
+
+    assert!(shown.contains("x2 # rebuilt, several share"), "{shown}");
 }
 
 #[test]
@@ -851,7 +1010,7 @@ fn a_token_in_a_name_a_version_or_a_link_is_hidden() {
         assert!(!shown.contains(secret), "{shown}");
     }
     assert!(
-        shown.contains("Plan: 0 to add, 4 to change, 1 to remove."),
+        shown.contains("Plan: 0 to add, 3 to change, 1 to remove."),
         "{shown}"
     );
 }

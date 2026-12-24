@@ -207,7 +207,7 @@ fn added_upgraded_and_removed_packages_are_shown_with_versions() {
   ~ homebrew_formulae = {
       ~ "jq"      = "1.7" -> "1.8"
       ~ "onig"    = "6.8" -> "6.9" # only if a package that changes needs it
-      + "pcre2"   = "10.44" # a dependency
+      + "pcre2"   = "10.44"
       + "ripgrep" = "14.1_2"
       - "unused"  = "3.1" -> null
         # (1 unchanged element hidden)
@@ -215,7 +215,7 @@ fn added_upgraded_and_removed_packages_are_shown_with_versions() {
 
   ~ homebrew_casks = {
       + "new-app" = "2.0"
-      - "old-app" = "5" -> null # with its settings and data
+      - "old-app" = "5" -> null
       ~ "zed"     = "0.1" -> "0.2"
     }
 
@@ -336,11 +336,8 @@ fn packages_that_a_new_one_needs_are_added_and_not_removed() {
 
     let plan = fixture.plan();
 
-    assert!(
-        plan.contains(r#"+ "runtime" = "3" # a dependency"#),
-        "{plan}"
-    );
-    assert!(plan.contains(r#"+ "tool" = "4" # a dependency"#), "{plan}");
+    assert!(plan.contains(r#"+ "runtime" = "3""#), "{plan}");
+    assert!(plan.contains(r#"+ "tool" = "4""#), "{plan}");
     assert!(
         plan.contains("Plan: 3 to add, 0 to change, 0 to remove."),
         "{plan}"

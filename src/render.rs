@@ -260,7 +260,15 @@ fn render_section(paint: &Paint, title: &str, section: &Section, lines: &mut Vec
             "element with only store paths changed",
         ));
     }
-    let hidden = hidden.join(" and ");
+    match section.link_folders {
+        0 => {}
+        1 => hidden.push("1 rebuilt link folder".to_owned()),
+        number => hidden.push(format!("{number} rebuilt link folders")),
+    }
+    let hidden = match hidden.as_slice() {
+        [others @ .., last] if !others.is_empty() => format!("{} and {last}", others.join(", ")),
+        _ => hidden.concat(),
+    };
     if section.changes.is_empty() {
         let hidden = if hidden.is_empty() { "none" } else { &hidden };
         lines.push(format!(

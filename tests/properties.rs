@@ -153,9 +153,10 @@ fn expected(old: &Contents, new: &Contents) -> BTreeMap<&'static str, Section> {
         &(&old.dependencies - &listed),
         &(&new.dependencies - &listed),
     );
-    dependencies.add("system-path", Some(REBUILT));
+    // Nothing in these profiles changed that the packages do not explain.
+    dependencies.add("system-path", None);
     match (&old.user_packages, &new.user_packages) {
-        (Some(_), Some(_)) => dependencies.add(USER_PROFILE, Some(REBUILT)),
+        (Some(_), Some(_)) => dependencies.add(USER_PROFILE, None),
         (Some(_), None) => dependencies.add(USER_PROFILE, Some('-')),
         (None, Some(_)) => dependencies.add(USER_PROFILE, Some('+')),
         (None, None) => {}
@@ -210,7 +211,7 @@ fn sections(plan: &str) -> BTreeMap<&'static str, Section> {
             continue;
         };
         if line.starts_with("    # ") || line.starts_with("        # (") {
-            // Such as "1 unchanged element and 2 elements with only store paths changed".
+            // Such as "1 unchanged element and 2 rebuilt link folders".
             let numbers = line
                 .split(|c: char| !c.is_ascii_digit())
                 .filter_map(|word| word.parse::<usize>().ok());

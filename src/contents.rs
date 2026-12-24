@@ -7,13 +7,16 @@ use std::path::Path;
 
 use similar::{Algorithm, DiffTag, capture_diff_slices, group_diff_ops};
 
-use crate::nix::{StorePath, System, USER_PROFILES};
+use crate::nix::{StorePath, System};
 use crate::redact::redact;
 use crate::safe;
 
 #[cfg(any(test, fuzzing))]
 #[path = "contents/properties.rs"]
 pub mod properties;
+
+#[path = "contents/links.rs"]
+pub mod links;
 
 const MAX_FILES: usize = 5000;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
@@ -22,10 +25,6 @@ const CONTEXT_LINES: usize = 2;
 const LONG_LINE: usize = 200;
 /// Indenting without a limit would make a line of nothing but brackets grow to gigabytes.
 const MAX_INDENT: usize = 50;
-
-/// A folder of links to packages, as the user profiles are. Comparing those would repeat every file
-/// of every changed package.
-const SYSTEM_PROFILE: &str = "system-path";
 
 /// The ends of the names of the manuals of NixOS, nix-darwin and Home Manager. One update can change
 /// hundreds of thousands of their lines, which would bury everything else in the plan.
@@ -97,9 +96,6 @@ pub fn compare(
     new: &[&StorePath],
 ) -> Result<Contents, String> {
     let name = old.first().map_or("", |path| path.name());
-    if name == SYSTEM_PROFILE || USER_PROFILES.contains(&name) {
-        return Ok(Contents::Skipped("links to packages not compared"));
-    }
     let (Some(mut old), Some(mut new)) = (read_trees(old)?, read_trees(new)?) else {
         return Ok(Contents::Skipped("too large to compare"));
     };
@@ -128,10 +124,7 @@ pub fn compare(
 
 /// Reads whole store paths, or returns `None` when that would be too much.
 fn read_trees(paths: &[&StorePath]) -> Result<Option<Vec<Tree>>, String> {
-    let mut budget = Budget {
-        files: MAX_FILES,
-        bytes: MAX_BYTES,
-    };
+    let mut budget = Budget::new();
     let mut trees = Vec::new();
     for path in paths {
         let mut tree = Tree::new();
@@ -146,6 +139,15 @@ fn read_trees(paths: &[&StorePath]) -> Result<Option<Vec<Tree>>, String> {
 struct Budget {
     files: usize,
     bytes: u64,
+}
+
+impl Budget {
+    fn new() -> Self {
+        Self {
+            files: MAX_FILES,
+            bytes: MAX_BYTES,
+        }
+    }
 }
 
 fn read_tree(
