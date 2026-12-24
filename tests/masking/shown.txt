@@ -1,0 +1,210 @@
+Files that people could have, all made up, without a secret. Nothing in them may be hidden.
+Each starts with `====` and its name.
+==== bin/run
+export TOKEN="$(op read op://Private/db/password)"
+echo ready
+==== bin/run
+export TOKEN=$(cat /run/secrets/db)
+==== bin/run
+export DB_PASSWORD="$(cat /run/secrets/db)"
+==== bin/run
+TOKEN=$(</run/secrets/db)
+==== bin/run
+TOKEN="$(< "/run/secrets/db")"
+==== bin/run
+TOKEN=$(cat "$CREDENTIALS_DIRECTORY/token")
+==== bin/run
+TOKEN=$(systemd-creds cat token)
+==== bin/run
+PASSWORD=$(pass show db/prod)
+==== bin/run
+TOKEN=$(security find-generic-password -s a -w)
+==== bin/run
+SECRET=$(sops -d --extract '["a"]' x.yaml)
+==== bin/run
+TOKEN=$OTHER_TOKEN
+==== bin/run
+TOKEN="${OTHER_TOKEN}"
+==== bin/run
+TOKEN="${TOKEN:-}"
+==== bin/run
+: "${TOKEN:?set TOKEN}"
+==== bin/run
+mytool --token "$TOKEN" --port 80
+==== bin/run
+curl -H "Authorization: Bearer $TOKEN" https://example.org
+==== bin/run
+curl -H "Authorization: Bearer ${TOKEN}" https://example.org/api
+==== bin/run
+curl -u "$USER:$PASS" https://example.org
+==== bin/run
+psql "postgres://me:$PGPASSWORD@db/x"
+==== bin/run
+psql "postgres://me:${PGPASSWORD}@db/x"
+==== bin/run
+mytool --token-file /run/secrets/token --port 80
+==== bin/run
+mytool --token-file=/run/secrets/token --port=80
+==== bin/run
+restic --password-file /run/secrets/restic -r /backup forget --keep-daily 7
+==== bin/run
+cat /run/secrets/r | docker login -u me --password-stdin registry.example.org
+==== bin/run
+set -x TOKEN (cat /run/secrets/db)
+==== bin/run
+set -gx TOKEN (op read op://a/b/c)
+==== bin/run
+set -x TOKEN $OTHER
+==== bin/run
+token = os.environ["TOKEN"]
+==== bin/run
+password = os.getenv("DB_PASSWORD")
+==== bin/run
+password = getpass.getpass()
+==== bin/run
+my $password = $ENV{DB_PASSWORD};
+==== bin/run
+const token = process.env.TOKEN;
+==== bin/run
+token = ENV.fetch("TOKEN")
+==== bin/run
+if [[ -z $TOKEN ]]
+then
+  exit 1
+fi
+==== bin/run
+[ -n "$TOKEN" ] || exit 1
+echo next
+==== bin/run
+if [ ! -f /run/secrets/db ]; then exit 1; fi
+==== bin/run
+unset TOKEN
+echo a
+==== bin/run
+case "$1" in
+  --token) token=$2; shift 2 ;;
+  --port) port=$2; shift 2 ;;
+esac
+==== bin/run
+rotate_tokens() {
+  local port=80
+  systemctl restart a
+}
+rotate_tokens
+port=90
+==== bin/run
+load_secrets
+systemctl start a
+==== bin/run
+fetch_token; start_server --port 80
+==== bin/run
+echo "Refreshing token"
+start_server --port 80
+==== bin/run
+class TokenStore:
+    port = 80
+    def a(self):
+        return 1
+==== bin/run
+import secrets
+import tokenize
+from getpass import getpass
+port = 80
+==== bin/run
+if not token:
+    raise SystemExit("a")
+==== bin/run
+with open(token_file) as f:
+    data = f.read()
+==== bin/run
+def f():
+    return token
+==== bin/run
+tr -d '\n' < /run/secrets/a | xargs -I{} start --port 80
+==== bin/run
+chmod 600 /run/secrets/db
+chown a:b /run/secrets/db
+==== bin/run
+mkdir -p /run/secrets && install -d -m700 /var/lib/a
+==== bin/run
+ln -sf /run/secrets/db /etc/a/db
+==== bin/run
+cd /etc/credstore && ls
+==== bin/run
+LoadCredential=token:/run/secrets/token
+ExecStart=/bin/a --port 80
+==== bin/run
+LoadCredentialEncrypted=db:/etc/credstore.encrypted/db
+==== bin/run
+EnvironmentFile=/run/secrets/a.env
+==== bin/run
+EnvironmentFile=-/run/secrets/a.env
+==== bin/run
+ExecStart=/bin/a --token-file %d/token --port 80
+==== bin/run
+ExecStart=/bin/a --token-file ${CREDENTIALS_DIRECTORY}/token --port 80
+==== bin/run
+ExecStart=/bin/a --config /run/secrets/a.json --port 80 --verbose
+==== bin/run
+After=network.target sops-install-secrets.service
+Wants=sops-install-secrets.service
+Before=a.service
+==== bin/run
+Description=Refresh the API token
+ExecStart=/bin/a
+==== bin/run
+Environment="TOKEN_FILE=/run/secrets/token"
+==== bin/run
+ConditionPathExists=/run/secrets/db
+==== bin/run
+PrivateKeyFile=/run/secrets/wg0
+ListenPort=51820
+==== bin/run
+<key>TOKEN_FILE</key>
+<string>/run/secrets/a</string>
+<key>Port</key>
+<string>80</string>
+==== bin/run
+<string>--token-file</string>
+<string>/run/secrets/a</string>
+<string>--port</string>
+<string>80</string>
+==== bin/run
+export TOKEN="$(cat /run/secrets/a)"
+exec -a "$0" "/nix/store/…-a/bin/.a-wrapped"  "$@"
+==== bin/run
+unset TOKEN
+exec "/nix/store/…-a/bin/.a-wrapped"  "$@"
+==== bin/run
+export SSH_ASKPASS='/nix/store/…-ksshaskpass/bin/ksshaskpass'
+==== bin/run
+export SSH_ASKPASS_REQUIRE=prefer
+==== bin/run
+curl --cookie-jar /tmp/jar https://example.org
+==== bin/run
+ssh-keygen -t ed25519 -N "" -f /etc/ssh/ssh_host_ed25519_key
+==== bin/run
+passwd --lock root
+==== bin/run
+ssh -p 22 me@example.org
+mkdir -p /var/lib/a
+docker run -p 80:80 a
+nc -u 10.0.0.1:53
+==== bin/run
+chown me:users /srv
+docker run -u 1000:1000 a
+rsync -a host:/x /y
+==== bin/run
+bindkey '^R' history
+xmodmap -e 'keycode 66 = Escape'
+sort --key 2 a
+gsettings set org.gnome.a key value
+==== bin/run
+monkey=1
+KEYMAP=us
+keyboard=us
+KEYTIMEOUT=1
+==== bin/run
+cd "$OLDPWD"
+dir=$(pwd)
+echo $PWD
