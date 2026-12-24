@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::contents::links::{self, is_link_folder};
 use crate::contents::{self, Contents, Systems};
 use crate::nix::{StorePath, System};
 
@@ -16,12 +17,14 @@ pub enum Change {
     Rebuilt(Versions, Option<Contents>),
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Section {
     pub changes: BTreeMap<String, Change>,
     pub unchanged: usize,
     /// Generated files whose contents differ only in store paths that are listed as changes.
     pub same_contents: usize,
+    /// Folders of links to packages, where only the links to packages that are shown as changes changed.
+    pub link_folders: usize,
 }
 
 pub struct SystemChange {
@@ -68,66 +71,144 @@ impl Diff {
                 contents: contents::compare(&systems, &[&old.root], &[&new.root])?,
             })
         };
+        let sides = [
+            (old.packages.clone(), new.packages.clone()),
+            (old.user_packages.clone(), new.user_packages.clone()),
+            (dependencies(old), dependencies(new)),
+        ];
+        let mut sections = [const { Section::new() }; 3];
+        let mut shown = BTreeSet::new();
+        for (section, (old, new)) in sections.iter_mut().zip(&sides) {
+            section.compare(&systems, old, new, &mut shown)?;
+        }
+        // Last, because these depend on what every section shows.
+        for (section, (old, new)) in sections.iter_mut().zip(&sides) {
+            section.compare_link_folders(&systems, old, new, &shown)?;
+        }
+        let [packages, user_packages, dependencies] = sections;
         Ok(Self {
             system,
-            packages: Section::between(&systems, &old.packages, &new.packages)?,
-            user_packages: Section::between(&systems, &old.user_packages, &new.user_packages)?,
-            dependencies: Section::between(&systems, &dependencies(old), &dependencies(new))?,
+            packages,
+            user_packages,
+            dependencies,
         })
     }
 }
 
 impl Section {
-    pub fn is_empty(&self) -> bool {
-        self.changes.is_empty() && self.unchanged == 0 && self.same_contents == 0
+    const fn new() -> Self {
+        Self {
+            changes: BTreeMap::new(),
+            unchanged: 0,
+            same_contents: 0,
+            link_folders: 0,
+        }
     }
 
-    fn between(
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+            && self.unchanged == 0
+            && self.same_contents == 0
+            && self.link_folders == 0
+    }
+
+    /// Compares everything but the folders of links, and adds the store paths behind each change that
+    /// is shown to `shown`.
+    fn compare(
+        &mut self,
         systems: &Systems,
         old: &BTreeSet<StorePath>,
         new: &BTreeSet<StorePath>,
-    ) -> Result<Self, String> {
-        let old = by_name(old);
-        let new = by_name(new);
-        let names: BTreeSet<&str> = old.keys().chain(new.keys()).copied().collect();
-
-        let mut section = Self::default();
-        for name in names {
-            let change = match (old.get(name), new.get(name)) {
-                (Some(old), Some(new)) if old == new => {
-                    section.unchanged += 1;
-                    continue;
-                }
-                (Some(old), Some(new)) => {
-                    let (old_versions, new_versions) = (versions(old), versions(new));
-                    if old_versions != new_versions {
-                        Change::Updated(old_versions, new_versions)
-                    } else {
-                        let contents = compare_contents(systems, old, new)?;
-                        if contents == Some(Contents::Same) {
-                            section.same_contents += 1;
-                            continue;
-                        }
-                        Change::Rebuilt(new_versions, contents)
-                    }
-                }
-                (Some(old), None) => Change::Removed(versions(old)),
-                (None, Some(new)) => Change::Added(versions(new)),
-                (None, None) => unreachable!("every name comes from one of the two systems"),
-            };
-            section.changes.insert(name.to_owned(), change);
+        shown: &mut BTreeSet<StorePath>,
+    ) -> Result<(), String> {
+        for (name, old, new) in pairs(old, new).filter(|(name, ..)| !is_link_folder(name)) {
+            if old == new {
+                self.unchanged += 1;
+                continue;
+            }
+            let change = change(&old, &new, || compare_contents(systems, &old, &new))?;
+            if let Change::Rebuilt(_, Some(Contents::Same)) = change {
+                self.same_contents += 1;
+                continue;
+            }
+            shown.extend(old.symmetric_difference(&new).copied().cloned());
+            self.changes.insert(name.to_owned(), change);
         }
-        Ok(section)
+        Ok(())
     }
+
+    fn compare_link_folders(
+        &mut self,
+        systems: &Systems,
+        old: &BTreeSet<StorePath>,
+        new: &BTreeSet<StorePath>,
+        shown: &BTreeSet<StorePath>,
+    ) -> Result<(), String> {
+        for (name, old, new) in pairs(old, new).filter(|(name, ..)| is_link_folder(name)) {
+            if old == new {
+                self.unchanged += 1;
+                continue;
+            }
+            let change = change(&old, &new, || {
+                let (old, new) = only_in_one(&old, &new);
+                links::compare(systems, shown, &old, &new).map(Some)
+            })?;
+            if let Change::Rebuilt(_, Some(Contents::Same)) = change {
+                self.link_folders += 1;
+                continue;
+            }
+            self.changes.insert(name.to_owned(), change);
+        }
+        Ok(())
+    }
+}
+
+type Paths<'a> = BTreeSet<&'a StorePath>;
+
+/// Every name with its store paths in the old and the new system.
+fn pairs<'a>(
+    old: &'a BTreeSet<StorePath>,
+    new: &'a BTreeSet<StorePath>,
+) -> impl Iterator<Item = (&'a str, Paths<'a>, Paths<'a>)> {
+    let mut old = by_name(old);
+    let mut new = by_name(new);
+    let names: BTreeSet<&str> = old.keys().chain(new.keys()).copied().collect();
+    names.into_iter().map(move |name| {
+        let take = |paths: &mut BTreeMap<_, _>| paths.remove(name).unwrap_or_default();
+        (name, take(&mut old), take(&mut new))
+    })
+}
+
+fn change(
+    old: &Paths,
+    new: &Paths,
+    contents: impl FnOnce() -> Result<Option<Contents>, String>,
+) -> Result<Change, String> {
+    let (old_versions, new_versions) = (versions(old), versions(new));
+    Ok(if new.is_empty() {
+        Change::Removed(old_versions)
+    } else if old.is_empty() {
+        Change::Added(new_versions)
+    } else if old_versions != new_versions {
+        Change::Updated(old_versions, new_versions)
+    } else {
+        Change::Rebuilt(new_versions, contents()?)
+    })
+}
+
+fn only_in_one<'a>(old: &Paths<'a>, new: &Paths<'a>) -> (Vec<&'a StorePath>, Vec<&'a StorePath>) {
+    (
+        old.difference(new).copied().collect(),
+        new.difference(old).copied().collect(),
+    )
 }
 
 fn compare_contents(
     systems: &Systems,
-    old: &BTreeSet<&StorePath>,
-    new: &BTreeSet<&StorePath>,
+    old: &Paths,
+    new: &Paths,
 ) -> Result<Option<Contents>, String> {
-    let old_only: Vec<&StorePath> = old.difference(new).copied().collect();
-    let new_only: Vec<&StorePath> = new.difference(old).copied().collect();
+    let (old_only, new_only) = only_in_one(old, new);
     for path in old_only.iter().chain(&new_only) {
         if !contents::is_generated(path)? {
             return Ok(None);
@@ -136,15 +217,15 @@ fn compare_contents(
     contents::compare(systems, &old_only, &new_only).map(Some)
 }
 
-fn by_name(paths: &BTreeSet<StorePath>) -> BTreeMap<&str, BTreeSet<&StorePath>> {
-    let mut names: BTreeMap<&str, BTreeSet<&StorePath>> = BTreeMap::new();
+fn by_name(paths: &BTreeSet<StorePath>) -> BTreeMap<&str, Paths<'_>> {
+    let mut names: BTreeMap<&str, Paths<'_>> = BTreeMap::new();
     for path in paths {
         names.entry(path.name()).or_default().insert(path);
     }
     names
 }
 
-fn versions(paths: &BTreeSet<&StorePath>) -> Versions {
+fn versions(paths: &Paths) -> Versions {
     let mut versions = Versions::new();
     for path in paths {
         *versions

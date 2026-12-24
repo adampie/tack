@@ -11,9 +11,8 @@ pub enum Cleanup {
     Keep,
     /// Activation stops when there are any.
     Refuse,
+    /// With `--zap`, the settings and data of casks go too.
     Uninstall,
-    /// Also removes the settings and data of casks.
-    Zap,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -134,8 +133,7 @@ impl Settings {
             }
         }
         settings.cleanup = match (removes, zaps) {
-            (true, true) => Cleanup::Zap,
-            (true, false) => Cleanup::Uninstall,
+            (true, _) => Cleanup::Uninstall,
             (false, false) => Cleanup::Keep,
             (false, true) => return Err(unknown("--zap")),
         };
@@ -251,7 +249,7 @@ mod tests {
         );
         assert_eq!(settings.brewfile, Path::new("/nix/store/x-Brewfile"));
         assert!(settings.upgrade && settings.env.is_empty());
-        assert_eq!(settings.cleanup, Cleanup::Zap);
+        assert_eq!(settings.cleanup, Cleanup::Uninstall);
 
         let settings = parse(
             "HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_X='a b' brew bundle --file='/b' --no-upgrade",
