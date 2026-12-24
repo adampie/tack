@@ -31,7 +31,18 @@ pub fn check(plan: &str, old: &System, new: &System) -> Vec<Problem> {
         });
     };
     if old.root == new.root {
-        if plan != "No changes. Both are the same system.\n" {
+        // Applying the same system again can still change Homebrew, which has its own sections.
+        let is_homebrew =
+            |title: &String| title.starts_with("homebrew_") || title == "mac_app_store";
+        let shown = Plan::read(plan);
+        let is_only_homebrew = plan.starts_with(SAME_BUT_HOMEBREW)
+            && shown
+                .elements
+                .keys()
+                .chain(shown.masked.keys())
+                .all(is_homebrew)
+            && plan.lines().last() == Some(&closing_line(plan, &shown, 0));
+        if plan != "No changes. Both are the same system.\n" && !is_only_homebrew {
             problem("the same system is not reported as unchanged", &old.root);
         }
         return problems;
@@ -86,24 +97,37 @@ pub fn check(plan: &str, old: &System, new: &System) -> Vec<Problem> {
         check_services(title, &shown, old, new, &mut problem);
     }
 
-    let count = |symbol| {
-        shown
-            .symbols
-            .iter()
-            .filter(|shown| **shown == symbol)
-            .count()
-    };
-    let last = format!(
-        "Plan: {} to add, {} to change, {} to remove.",
-        count('+'),
-        // The system itself is a change too.
-        count('~') + 1,
-        count('-')
-    );
+    // The system itself is a change too.
+    let last = closing_line(plan, &shown, 1);
     if plan.lines().last() != Some(&last) {
         problem("the closing count does not match the plan", &last);
     }
     problems
+}
+
+const SAME_BUT_HOMEBREW: &str =
+    "Both are the same system, but applying it can still change Homebrew.\n";
+
+/// The last line that a plan has to have, with `others` changes that have no line in a section.
+fn closing_line(plan: &str, shown: &Plan, others: usize) -> String {
+    let count = |symbol| {
+        let symbols = shown.symbols.iter();
+        symbols.filter(|shown| **shown == symbol).count()
+    };
+    let is_homebrew_unknown = plan
+        .lines()
+        .any(|line| line.starts_with("  ! Homebrew is not compared: "));
+    format!(
+        "Plan: {} to add, {} to change, {} to remove.{}",
+        count('+'),
+        count('~') + others,
+        count('-'),
+        if is_homebrew_unknown {
+            " Homebrew is not counted."
+        } else {
+            ""
+        }
+    )
 }
 
 fn check_section(

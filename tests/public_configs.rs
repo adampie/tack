@@ -164,3 +164,35 @@ fn a_same_system_must_be_reported_as_unchanged() {
     assert!(check("No changes. Both are the same system.\n", &same(), &same()).is_empty());
     assert_eq!(check(PLAN, &same(), &same()).len(), 1);
 }
+
+#[test]
+fn homebrew_can_be_left_out_only_when_the_plan_says_so() {
+    let left_out = PLAN.replace("1 to remove.", "1 to remove. Homebrew is not counted.");
+    let expected = ["the closing count does not match the plan"];
+    assert_eq!(problems(&left_out), expected);
+
+    let note = "  ! Homebrew is not compared: brew is missing.\n\nPlan:";
+    let explained = left_out.replace("Plan:", note);
+    assert_eq!(problems(&explained), Vec::<&str>::new());
+    assert_eq!(problems(&PLAN.replace("Plan:", note)), expected);
+}
+
+#[test]
+fn a_same_system_can_still_change_homebrew_and_nothing_else() {
+    let same = || system(1, &["git-1.0"]);
+    let plan = r#"Both are the same system, but applying it can still change Homebrew.
+
+  ~ homebrew_casks = {
+      + "iina" = "1.5.2"
+    }
+
+Plan: 1 to add, 0 to change, 0 to remove.
+"#;
+    assert!(check(plan, &same(), &same()).is_empty());
+    for wrong in [
+        plan.replace("1 to add", "0 to add"),
+        plan.replace("homebrew_casks", "packages"),
+    ] {
+        assert_eq!(check(&wrong, &same(), &same()).len(), 1, "{wrong}");
+    }
+}
