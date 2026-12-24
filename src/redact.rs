@@ -55,7 +55,32 @@ pub fn redact(file: &str, lines: &[String]) -> Vec<String> {
         // Some editors start a file with a mark that nobody sees.
         .map(|line| line.strip_prefix('\u{feff}').unwrap_or(line).to_owned())
         .collect();
-    let lines = commands::hide_all(&pieces::hide_pieces(&lines));
+    let shown = redact_lines(&lines);
+    let without_pieces = pieces::hide_pieces(&lines);
+    if without_pieces == lines {
+        return shown;
+    }
+    // A piece can be next to a sensitive name or hold one, so hiding it first would hide the name
+    // from the other rules. That is why they read the text both with and without the pieces.
+    let shown_without_pieces = redact_lines(&without_pieces);
+    let both = shown.into_iter().zip(shown_without_pieces);
+    lines
+        .iter()
+        .zip(both)
+        .map(|(line, (shown, without_pieces))| {
+            if shown == *line || shown == without_pieces {
+                without_pieces
+            } else if without_pieces == *line {
+                shown
+            } else {
+                hide_line(line)
+            }
+        })
+        .collect()
+}
+
+fn redact_lines(lines: &[String]) -> Vec<String> {
+    let lines = commands::hide_all(lines);
     let text = Text::read(&lines);
     let mut redactor = Redactor::default();
     lines
@@ -1146,6 +1171,19 @@ mod tests {
     fn a_space_of_more_than_one_byte_is_read() {
         for space in ['\u{85}', '\u{a0}', '\u{3000}'] {
             let shown = redact_line(&format!("a{space}password{space}={space}hunter2{space}"));
+            assert!(!shown.contains("hunter2"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn a_name_next_to_a_piece_of_a_secret_still_counts() {
+        for text in [
+            "y2msy2mssy2msql\\\nAPI_KEY='hunter2\nhunter2'",
+            "\"sgvpv\\\nsecrets:\n  a:\n    b: hunter2",
+            "-pa2zwozd\\\npassword: hunter2",
+            "v\\pEZTKv\\\npassword: hunter2",
+        ] {
+            let shown = redact_text("app.conf", text);
             assert!(!shown.contains("hunter2"), "{shown}");
         }
     }
