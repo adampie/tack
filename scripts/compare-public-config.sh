@@ -46,6 +46,14 @@ case $(uname) in
   *) systems=nixosConfigurations ;;
 esac
 
+# Shows that a long build is still going, without what it prints.
+report_progress() {
+  while sleep 120; do
+    echo "$SECONDS seconds in: $(grep -c '^copying path' "$work/log") paths fetched," \
+      "$(grep -c '^building ' "$work/log") builds started"
+  done
+}
+
 # Prints Nix's own errors and not what the build printed.
 build() {
   local commit=$1 link=$2
@@ -58,8 +66,13 @@ build() {
     exit 1
   fi
 }
+report_progress &
+progress=$!
+trap 'kill "$progress" 2>/dev/null; rm -rf "$work"' EXIT
 build "$old" "$work/old"
 build "$new" "$work/new"
+echo "Both are built after $SECONDS seconds."
+kill "$progress"
 
 compare() {
   local name=$1
@@ -74,11 +87,8 @@ compare() {
 TIMEFORMAT="tack took %R seconds, %U of them computing."
 time compare plan "$work/old" "$work/new"
 time compare plan "$work/old" "$work/new"
-# TEMPORARY: the same on main, without this branch's speed fix.
-before=$(nix build --no-link --print-out-paths github:adampie/tack/65a20eb 2>/dev/null)
-TIMEFORMAT="main took %R seconds, %U of them computing."
-time "$before/bin/tack" plan "$work/old" "$work/new" </dev/null >"$work/before" 2>/dev/null
-cmp -s "$work/before" "$work/plan" && echo "main prints the same plan" || echo "main prints another plan"
+manual=$(awk '/^      ~ "nixos-manual-html"/ {inside = 1} inside {lines++} /^        }/ {inside = 0} END {print lines + 0}' "$work/plan")
+echo "The plan has $(wc -l <"$work/plan") lines, and $manual are changes to the NixOS manual."
 compare back "$work/new" "$work/old"
 compare same "$work/new" "$work/new"
 compare flake "github:$repo/$old#$host" "github:$repo/$new#$host"

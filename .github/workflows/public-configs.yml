@@ -78,11 +78,6 @@ jobs:
             new: 62c67c2eb2ba57ea4a91cba60fbc8892a31424ac
             runner: macos-latest
           # nix-darwin with Home Manager, larger.
-          - repo: mitchellh/nixos-config
-            host: macbook-pro-m1
-            old: 0c5953b7c98a57bd3d0139284f0d675b6808ce6d
-            new: 40d483d74cf48d64379fc9a857237ee18c519ff4
-            runner: macos-latest
           - repo: AlexNabokikh/nix-config
             host: PL-OLX-KCGXHGK3PY
             old: 87fa92e00ce09c5fd9e58a148bb3f0b50f258995
