@@ -22,10 +22,24 @@ read_only() {
   esac
 }
 
+workflows() {
+  local zizmor_version="1.33.1"
+  local args=(--persona=auditor)
+  [ "${GITHUB_ACTIONS:-}" = true ] || args+=(--offline)
+  if command -v uvx >/dev/null; then
+    uvx "zizmor@$zizmor_version" "${args[@]}" .
+  elif command -v pipx >/dev/null; then
+    pipx run "zizmor==$zizmor_version" "${args[@]}" .
+  else
+    zizmor "${args[@]}" .
+  fi
+}
+
 check "format" cargo fmt --all --check
 check "clippy" cargo clippy --all-targets --locked -- -D warnings
 check "tests" cargo test --locked
 check "read-only" read_only
+check "workflows" workflows
 
 if [ "${#failed[@]}" -gt 0 ]; then
   printf '\nFailed: %s\n' "$(IFS=,; echo "${failed[*]}")"
