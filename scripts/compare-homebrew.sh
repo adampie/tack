@@ -14,13 +14,12 @@ prefix=$(brew --prefix)
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_INSTALL_CLEANUP=1
 
 versions() {
-  mkdir -p "$prefix/Caskroom"
   { brew list --versions --formula; brew list --versions --cask; brew tap; } | sort
 }
 
 # Everything Homebrew keeps, except the caches that make it start faster.
 state() {
-  mkdir -p "$prefix/Caskroom" "$(brew --repository)/Library/Taps"
+  mkdir -p "$(brew --repository)/Library/Taps"
   find "$prefix/Cellar" "$prefix/Caskroom" "$(brew --repository)/Library/Taps" \
     "$(brew --cache)" -not -path '*/bootsnap/*' -not -name '*_names.txt' -not -name '*_aliases.txt' \
     -type f -exec ls -ln {} + | sort
@@ -34,22 +33,38 @@ plan() {
   fi
 }
 
-# Keep most of what is there, upgrade a few packages, drop the other outdated ones, and add two.
-brew install --quiet mas || true
-brew outdated --quiet --formula >"$work/outdated"
-head -n 3 "$work/outdated" >"$work/upgraded"
-brew bundle dump --file="$work/dump" --no-vscode 2>/dev/null || brew bundle dump --file="$work/dump"
+# Makes an installed package look like an older version, so that there is something to upgrade.
+age_formula() {
+  local rack="$prefix/Cellar/$1" version
+  version=$(brew list --versions "$1" | awk '{ print $NF }')
+  brew unlink --quiet "$1" >/dev/null
+  mv "$rack/$version" "$rack/0.0.1"
+  brew link --quiet --overwrite "$1" >/dev/null
+}
+
+age_cask() {
+  local room="$prefix/Caskroom/$1" version
+  version=$(brew list --versions --cask "$1" | awk '{ print $NF }')
+  mv "$room/$version" "$room/0.0.1"
+  mv "$room/.metadata/$version" "$room/.metadata/0.0.1"
+}
+
+# Keep most of what is there, upgrade a formula and a cask, remove a formula with what only that
+# needs, and add a formula.
+brew install --quiet jq yq pcre2 font-hack-nerd-font font-fira-code </dev/null
+age_formula yq
+age_formula oniguruma
+age_cask font-hack-nerd-font
+brew bundle dump --file="$work/dump"
 {
-  while IFS= read -r line; do
-    name=$(printf '%s' "$line" | cut -d'"' -f2)
-    case $line in
-      tap* | cask*) printf '%s\n' "$line" ;;
-      brew*) grep -qxF "$name" "$work/outdated" || printf '%s\n' "$line" ;;
-    esac
-  done <"$work/dump"
-  sed 's/.*/brew "&", trusted: true/' "$work/upgraded"
+  grep -E '^(tap|brew|cask) ' "$work/dump" | grep -vE '^(brew "(jq|wget)"|cask "(font-|firefox"))'
   echo 'brew "ripgrep-all", trusted: true'
   echo 'cask "font-hack-nerd-font", greedy: true, trusted: true'
+  # The app is newer than this record says, so Homebrew leaves it alone.
+  if grep -q '^cask "firefox"' "$work/dump"; then
+    age_cask firefox
+    echo 'cask "firefox", greedy: true'
+  fi
 } >"$work/Brewfile"
 echo "== Brewfile"
 cat "$work/Brewfile"
