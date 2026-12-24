@@ -2,6 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use crate::nix::{self, System};
+use crate::safe;
 
 #[cfg(target_os = "macos")]
 const HOST_CONFIGURATIONS: &str = "darwinConfigurations";
@@ -22,7 +23,7 @@ impl Target {
         if path.join("flake.nix").exists() {
             return Err(format!(
                 "{0} is a flake, so name the system in it, such as {0}#my-host",
-                path.display()
+                safe::path(path)
             ));
         }
         if path.exists() || !arg.as_encoded_bytes().contains(&b'#') {
@@ -30,7 +31,7 @@ impl Target {
         }
         let reference = arg
             .to_str()
-            .ok_or_else(|| format!("{} is not UTF-8", arg.display()))?;
+            .ok_or_else(|| format!("{} is not UTF-8", safe::path(path)))?;
         installable(reference, HOST_CONFIGURATIONS).map(Self::Flake)
     }
 
@@ -72,8 +73,8 @@ fn find_machine(
         return Err(format!(
             "the flake in this folder has no system for this machine, which is called {host:?}. \
              It has {}. To use one of those, name it, such as .#{}",
-            systems.join(", "),
-            systems[0]
+            safe::escape(&systems.join(", ")),
+            safe::escape(&systems[0])
         ));
     }
     Ok(format!(".#{host_configurations}.{host}"))
@@ -132,7 +133,10 @@ pub fn parse_args(args: &[OsString], usage: &str) -> Result<(Target, Target), St
         .iter()
         .find(|arg| arg.as_encoded_bytes().starts_with(b"-"))
     {
-        return Err(format!("unknown option {}\n{usage}", option.display()));
+        return Err(format!(
+            "unknown option {}\n{usage}",
+            safe::path(Path::new(option))
+        ));
     }
     match args {
         [new] => Ok((

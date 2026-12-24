@@ -17,8 +17,12 @@ made-up test for it.
 If tack cannot finish a comparison, it must fail and say why. It must never print "no changes" or
 leave something out, because people decide whether to switch from what it shows.
 
-The property tests (`src/contents/properties.rs`, `tests/properties.rs`) check these rules on made-up
-systems and files. `scripts/check.sh` runs a fixed set, and the Fuzz workflow tries new ones every week.
+Names, paths, errors and Nix's messages can hold secrets and characters that control the terminal. Print
+them only through `src/safe.rs`. Lines from files go through `src/redact.rs` and then `safe::escape`.
+
+The property tests (`src/contents/properties.rs`, `src/safe/properties.rs`, `tests/properties.rs`)
+check these rules on made-up systems and files. `scripts/check.sh` runs a fixed set, and the Fuzz
+workflow tries new ones every week.
 `scripts/fuzz-guided.sh` looks harder at one part, and starting the Fuzz workflow by hand runs that on
 many machines. When any of them fails, fix the code and add the case it prints as an ordinary test.
 

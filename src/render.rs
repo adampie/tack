@@ -4,6 +4,7 @@ use std::io::{self, IsTerminal};
 
 use crate::contents::{Contents, FileChange, Line, Mode};
 use crate::diff::{Change, Diff, Section, Versions};
+use crate::safe;
 
 /// Lays the diff out like an OpenTofu plan, with colours when someone is looking at it.
 pub fn render(diff: &Diff) -> String {
@@ -51,10 +52,10 @@ fn render_with(paint: &Paint, diff: &Diff) -> String {
         return "No changes. Both are the same system.\n".to_owned();
     };
     let mut lines = vec![format!(
-        "  {} system = {:?} -> {:?}",
+        "  {} system = {} -> {}",
         paint.symbol('~'),
-        system.old,
-        system.new
+        safe::file(&system.old),
+        safe::file(&system.new)
     )];
     let mut totals = Totals {
         change: 1,
@@ -150,10 +151,19 @@ fn render_section(paint: &Paint, title: &str, section: &Section, lines: &mut Vec
         ));
         return;
     }
-    let width = section.changes.keys().map(String::len).max().unwrap_or(0) + 2;
+    let keys: Vec<String> = section
+        .changes
+        .keys()
+        .map(|key| safe::package(key))
+        .collect();
+    let width = keys
+        .iter()
+        .map(|key| key.chars().count())
+        .max()
+        .unwrap_or(0);
     lines.push(format!("  {} {title} = {{", paint.symbol('~')));
-    for (name, change) in &section.changes {
-        let key = format!("{name:?}");
+    for (key, (name, change)) in keys.iter().zip(&section.changes) {
+        let show = |versions| show(name, versions);
         let (symbol, value) = match change {
             Change::Added(new) => ('+', show(new)),
             Change::Removed(old) => ('-', format!("{} -> null", show(old))),
@@ -163,6 +173,7 @@ fn render_section(paint: &Paint, title: &str, section: &Section, lines: &mut Vec
                     render_contents(
                         paint,
                         &format!("      {} {key:<width$} = ", paint.symbol('~')),
+                        name,
                         files,
                         lines,
                     );
@@ -206,11 +217,12 @@ fn count(number: usize, what: &str) -> String {
 fn render_contents(
     paint: &Paint,
     start: &str,
+    name: &str,
     files: &BTreeMap<String, FileChange>,
     lines: &mut Vec<String>,
 ) {
     match files.get("") {
-        Some(change) => render_file(paint, start, change, 6, lines),
+        Some(change) => render_file(paint, start, name, change, 6, lines),
         None => {
             lines.push(format!("{start}{{"));
             render_files(paint, files, 10, lines);
@@ -231,14 +243,20 @@ fn render_files(
             FileChange::Removed => '-',
             _ => '~',
         };
-        let start = format!("{:indent$}{} {name:?} = ", "", paint.symbol(symbol));
-        render_file(paint, &start, change, indent, lines);
+        let start = format!(
+            "{:indent$}{} {} = ",
+            "",
+            paint.symbol(symbol),
+            safe::file(name)
+        );
+        render_file(paint, &start, name, change, indent, lines);
     }
 }
 
 fn render_file(
     paint: &Paint,
     start: &str,
+    name: &str,
     change: &FileChange,
     indent: usize,
     lines: &mut Vec<String>,
@@ -246,7 +264,10 @@ fn render_file(
     let (text, mode) = match change {
         FileChange::Added => return lines.push(format!("{start}(new file)")),
         FileChange::Removed => return lines.push(format!("{start}(file) -> null")),
-        FileChange::Link(old, new) => return lines.push(format!("{start}{old:?} -> {new:?}")),
+        FileChange::Link(old, new) => {
+            let (old, new) = (safe::link_target(name, old), safe::link_target(name, new));
+            return lines.push(format!("{start}{old} -> {new}"));
+        }
         FileChange::Other(what) => return lines.push(format!("{start}({what})")),
         FileChange::Text(text, mode) => (text, mode),
     };
@@ -267,9 +288,9 @@ fn render_file(
     let pad = " ".repeat(indent + 4);
     for line in text {
         let line = match line {
-            Line::Kept(line) => format!("{pad}  {}", printable(line)),
-            Line::Removed(line) => format!("{pad}{} {}", paint.symbol('-'), printable(line)),
-            Line::Added(line) => format!("{pad}{} {}", paint.symbol('+'), printable(line)),
+            Line::Kept(line) => format!("{pad}  {}", safe::escape(line)),
+            Line::Removed(line) => format!("{pad}{} {}", paint.symbol('-'), safe::escape(line)),
+            Line::Added(line) => format!("{pad}{} {}", paint.symbol('+'), safe::escape(line)),
             Line::Hidden(number) => {
                 let plural = if *number == 1 { "" } else { "s" };
                 {
@@ -283,25 +304,12 @@ fn render_file(
     lines.push(format!("{:indent$}  EOT", ""));
 }
 
-/// Escapes control characters, so a file cannot send commands to the terminal and hide a change.
-fn printable(line: &str) -> String {
-    line.chars()
-        .flat_map(|c| {
-            let escaped = c.is_control() && c != '\t';
-            let plain = (!escaped).then_some(c);
-            plain
-                .into_iter()
-                .chain(escaped.then(|| c.escape_default()).into_iter().flatten())
-        })
-        .collect()
-}
-
-fn show(versions: &Versions) -> String {
+fn show(name: &str, versions: &Versions) -> String {
     let shown: Vec<String> = versions
         .iter()
         .map(|(version, count)| {
             let version = match version {
-                Some(version) => format!("{version:?}"),
+                Some(version) => safe::version(name, version),
                 None => "(no version)".to_owned(),
             };
             match count {

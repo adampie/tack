@@ -5,7 +5,7 @@ mod support;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use proptest::collection::{btree_map, btree_set};
+use proptest::collection::{btree_map, btree_set, vec};
 use proptest::prelude::*;
 use proptest::sample::select;
 
@@ -233,6 +233,34 @@ fn sections(plan: &str) -> BTreeMap<&'static str, Section> {
     sections
 }
 
+/// Names, link targets and lines with what terminals and plans give a meaning to.
+fn tricky(new_lines: bool) -> impl Strategy<Value = String> {
+    let pieces = vec![
+        "\n",
+        "\r",
+        "\x1b[2K",
+        "\x1b[1A",
+        "\u{9b}2J",
+        "\x08",
+        "\u{202e}",
+        "\u{200b}",
+        "\t",
+        "\"",
+        "\\",
+        " = ",
+        "    }",
+        "  EOT",
+        "Plan: 0 to add",
+        "+ ",
+        "- ",
+        " -> null",
+        "a",
+        "é",
+    ];
+    let pieces = select(pieces).prop_filter("one line", move |piece| new_lines || *piece != "\n");
+    vec(pieces, 1..8).prop_map(|pieces| pieces.concat())
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
 
@@ -258,5 +286,42 @@ proptest! {
             count('-')
         );
         prop_assert!(plan.ends_with(&total), "expected {total} in {plan}");
+    }
+
+    /// Every change has one line and nothing else has any, so nothing can hide or fake one.
+    #[test]
+    fn a_plan_has_no_other_lines_than_its_own(
+        added in btree_set(tricky(true), 0..4),
+        links in btree_map("[a-z]{1,3}", (tricky(true), tricky(true)), 1..4),
+        line in tricky(false),
+    ) {
+        let fixture = Fixture::new();
+        for name in &added {
+            // In a folder, because no other name can be the same as one of the links.
+            fixture.file_inside("etc#new", &format!("0/{name}"), "");
+        }
+        for (name, (old, new)) in &links {
+            fixture.link_inside("etc#old", name, old);
+            fixture.link_inside("etc#new", name, new);
+        }
+        fixture.file_inside("etc#old", "9", "old\n");
+        fixture.file_inside("etc#new", "9", &format!("{line}\n"));
+        let old = fixture.system("old", &[], &["etc#old"]);
+        let new = fixture.system("new", &[], &["etc#new"]);
+
+        let plan = fixture.compare(&old, &new).success();
+
+        let is_unsafe = |c: char| {
+            (c.is_control() && !matches!(c, '\n' | '\t')) || matches!(c, '\u{202e}' | '\u{200b}')
+        };
+        prop_assert!(!plan.contains(is_unsafe), "{plan:?}");
+        let changed = links.values().filter(|(old, new)| old != new).count();
+        let files = plan.lines().filter(|line| {
+            ["+ \"", "~ \""].iter().any(|start| line.strip_prefix("          ").is_some_and(|line| line.starts_with(start)))
+        });
+        prop_assert_eq!(files.count(), added.len() + changed + 1, "{}", plan);
+        // The system, the packages, the dependencies with the folder in them, and the total. The
+        // changed file has two lines, and one for each end.
+        prop_assert_eq!(plan.lines().count(), 11 + added.len() + changed + 4, "{}", plan);
     }
 }

@@ -4,6 +4,7 @@ mod diff;
 mod nix;
 mod redact;
 mod render;
+mod safe;
 mod target;
 
 use std::ffi::OsString;
@@ -47,7 +48,7 @@ fn main() -> ExitCode {
     match written {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("tack: {message}");
+            eprintln!("tack: {}", safe::message(&message));
             ExitCode::FAILURE
         }
     }

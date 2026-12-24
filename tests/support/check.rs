@@ -102,11 +102,26 @@ fn check_section(
     let (old, new) = (by_name(old), by_name(new));
     let empty = BTreeMap::new();
     let elements = shown.elements.get(title).unwrap_or(&empty);
+    let mut masked = shown.masked.get(title).cloned().unwrap_or_default();
     let (mut unchanged, mut only_paths) = (0, 0);
 
     let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
     for name in &names {
-        let symbol = elements.get(*name).copied();
+        let expected = match (old.get(*name), new.get(*name)) {
+            (Some(_), None) => Some('-'),
+            (None, Some(_)) => Some('+'),
+            (Some(old), Some(new)) => (versions(old) != versions(new)
+                || !differ_only_in_store_paths(old, new))
+            .then_some('~'),
+            (None, None) => None,
+        };
+        let symbol = elements.get(*name).copied().or_else(|| {
+            let is_this = |(shown, symbol): &(String, char)| {
+                Some(*symbol) == expected && could_be(shown, name)
+            };
+            let at = masked.iter().position(is_this)?;
+            Some(masked.swap_remove(at).1)
+        });
         let detail = format!("{title}: {name}");
         match (old.get(*name), new.get(*name)) {
             (Some(_), None) if symbol != Some('-') => problem("a removal is not shown", &detail),
@@ -134,6 +149,9 @@ fn check_section(
     for name in elements.keys().filter(|name| !names.contains(name)) {
         problem("the plan shows a name neither system has", name);
     }
+    for (name, _) in &masked {
+        problem("the plan shows a name neither system has", name);
+    }
     if shown.hidden.get(title).copied().unwrap_or_default() != (unchanged, only_paths) {
         let detail = format!("{title}: {unchanged} unchanged, {only_paths} with other paths");
         problem("the count of hidden elements is wrong", &detail);
@@ -146,6 +164,8 @@ fn check_section(
 struct Plan {
     /// The symbol of each name, by section.
     elements: BTreeMap<String, BTreeMap<String, char>>,
+    /// The names that tack hid all or part of, with their symbols, by section.
+    masked: BTreeMap<String, Vec<(String, char)>>,
     /// How many elements each section says are unchanged, and changed only in store paths.
     hidden: BTreeMap<String, (usize, usize)>,
     /// Every symbol that the closing count covers.
@@ -171,6 +191,11 @@ impl Plan {
                 read.hidden.insert(section.to_owned(), hidden(note));
             } else if let Some((symbol, name)) = element(line) {
                 read.symbols.push(symbol);
+                if name.contains(MASK) {
+                    let masked = read.masked.entry(section.to_owned()).or_default();
+                    masked.push((name.to_owned(), symbol));
+                    continue;
+                }
                 read.elements
                     .entry(section.to_owned())
                     .or_default()
@@ -179,6 +204,16 @@ impl Plan {
         }
         read
     }
+}
+
+/// What tack shows instead of a name, or a part of one, that looks like a secret.
+const MASK: &str = "(sensitive value)";
+
+/// Whether tack can have hidden a part of `name` to show `masked`.
+fn could_be(masked: &str, name: &str) -> bool {
+    let (start, rest) = masked.split_once(MASK).unwrap_or((masked, ""));
+    let end = rest.rsplit(MASK).next().unwrap_or_default();
+    name.len() >= start.len() + end.len() && name.starts_with(start) && name.ends_with(end)
 }
 
 fn element(line: &str) -> Option<(char, &str)> {

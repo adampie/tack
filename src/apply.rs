@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::nix::System;
+use crate::safe;
 
 /// The parts of this machine that applying a system reads or changes. Tests use other ones.
 pub struct Machine {
@@ -71,7 +72,7 @@ impl Machine {
             Platform::Linux => self.switch_nixos(new_root)?,
             Platform::Darwin => self.switch_darwin(new_root)?,
         }
-        write(output, &format!("\nApplied {}\n", new_root.display()))
+        write(output, &format!("\nApplied {}\n", safe::path(new_root)))
     }
 
     fn starts_at_boot(&self, system: &Path) -> bool {
@@ -86,7 +87,7 @@ impl Machine {
         if current != Path::new(old.root.path()) {
             return Err(format!(
                 "the running system is now {}, so the plan is out of date and nothing was changed",
-                current.display()
+                safe::path(&current)
             ));
         }
         Ok(())
@@ -98,7 +99,7 @@ impl Machine {
         if !rebuild.exists() {
             return Err(format!(
                 "{} does not exist, so nothing was changed",
-                rebuild.display()
+                safe::path(&rebuild)
             ));
         }
         self.run_as_root([
@@ -115,7 +116,7 @@ impl Machine {
         if !activate.exists() {
             return Err(format!(
                 "{} does not exist, so nothing was changed",
-                activate.display()
+                safe::path(&activate)
             ));
         }
         // sudo can reset PATH, and root must also go through the Nix daemon.
@@ -147,7 +148,7 @@ impl Machine {
         if !status.success() {
             return Err(format!(
                 "{} failed ({status}), so the new system may be only partly applied",
-                shown.display()
+                safe::path(Path::new(&shown))
             ));
         }
         Ok(())
@@ -166,8 +167,8 @@ impl Platform {
         let read = |system: &Path| {
             let file = system.join("system");
             fs::read_to_string(&file)
-                .map(|platform| platform.trim().to_owned())
-                .map_err(|error| format!("cannot read {}: {error}", file.display()))
+                .map(|platform| safe::escape(platform.trim()))
+                .map_err(|error| format!("cannot read {}: {error}", safe::path(&file)))
         };
         let (old, new) = (read(old)?, read(new)?);
         if old != new {
@@ -358,6 +359,18 @@ mod tests {
             assert_eq!(output, "");
             assert!(fixture.ran().is_empty());
         }
+    }
+
+    #[test]
+    fn the_platform_of_a_system_cannot_control_the_terminal() {
+        let fixture = Fixture::new(LINUX);
+        let other = system(&fixture.root, "c", "x\u{1b}[2K\nApply this plan?");
+
+        let (result, output) = fixture.apply_system(&other, "yes\n");
+
+        let error = result.unwrap_err();
+        assert!(!error.contains(|c: char| c.is_control()), "{error:?}");
+        assert_eq!(output, "");
     }
 
     #[test]

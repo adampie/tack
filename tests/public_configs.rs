@@ -105,6 +105,21 @@ fn a_right_plan_has_no_problems() {
 }
 
 #[test]
+fn a_hidden_name_still_has_to_belong_to_a_change() {
+    let plan = PLAN.replace("\"vim\" ", "\"v(sensitive value)\"");
+    assert_eq!(problems(&plan), Vec::<&str>::new());
+
+    let plan = PLAN.replace("\"vim\" ", "\"x(sensitive value)\"");
+    assert_eq!(
+        problems(&plan),
+        [
+            "an addition is not shown",
+            "the plan shows a name neither system has"
+        ]
+    );
+}
+
+#[test]
 fn a_wrong_plan_is_noticed() {
     let without = |name: &str| -> String {
         PLAN.lines()
