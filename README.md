@@ -1,14 +1,18 @@
 # tack
 
-Shows what changes between two built NixOS or nix-darwin systems, laid out like an OpenTofu plan.
+Shows what changes between two NixOS or nix-darwin systems, laid out like an OpenTofu plan.
 
 ```sh
+tack .#my-host         # compare the running system with your flake
 tack ./result          # compare the running system with a built one
-tack ./old ./result    # compare two built systems
+tack ./old ./result    # compare two systems
 ```
 
-tack only reads. It never switches or activates a system. It cannot build a flake yet, so build the
-system first.
+`.#my-host` means `darwinConfigurations.my-host` on a Mac and `nixosConfigurations.my-host`
+elsewhere. To pick one yourself, write it out, as in `.#nixosConfigurations.my-host`.
+
+tack never switches or activates a system. For a flake it runs `nix build`, which adds the new system
+to the Nix store and changes nothing else. It stops if `flake.lock` is out of date.
 
 ## Development
 

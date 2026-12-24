@@ -182,14 +182,62 @@ fn a_path_that_is_not_a_built_system_is_an_error() {
     assert!(error.contains("cannot read the system missing"), "{error}");
 }
 
+const FLAKE_SYSTEM: &str = ".#nixosConfigurations.demo";
+const FLAKE_INSTALLABLE: &str = r#".#nixosConfigurations."demo".config.system.build.toplevel"#;
+
 #[test]
-fn a_flake_reference_says_to_build_it_first() {
+fn a_system_in_a_flake_is_built_and_compared() {
     let fixture = Fixture::new();
-    let system = fixture.system("old", &["hello-1.0"], &[]);
+    let old = fixture.system("old", &["hello-0.0.1"], &[]);
+    let new = fixture.system("new", &["hello-0.0.3"], &[]);
+    fixture.flake_builds(FLAKE_INSTALLABLE, &[&new]);
 
-    let error = fixture.compare(&system, ".#mac".as_ref()).failure();
+    let shown = fixture.compare(&old, FLAKE_SYSTEM.as_ref()).success();
 
-    assert!(error.contains("build it first"), "{error}");
+    assert_eq!(shown, fixture.compare(&old, &new).success());
+    assert!(shown.contains(r#""0.0.1" -> "0.0.3""#), "{shown}");
+}
+
+#[test]
+fn a_flake_that_does_not_build_is_an_error() {
+    let fixture = Fixture::new();
+    let old = fixture.system("old", &["hello-0.0.1"], &[]);
+    let new = fixture.system("new", &["hello-0.0.3"], &[]);
+    fixture.flake_builds(FLAKE_INSTALLABLE, &[&new]);
+    fixture.fail_build();
+
+    let error = fixture.compare(&old, FLAKE_SYSTEM.as_ref()).failure();
+
+    assert!(error.contains("the build is broken"), "{error}");
+    assert!(
+        error.contains("cannot build .#nixosConfigurations"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_flake_that_builds_anything_but_one_path_is_an_error() {
+    let fixture = Fixture::new();
+    let old = fixture.system("old", &["hello-0.0.1"], &[]);
+    let new = fixture.system("new", &["hello-0.0.3"], &[]);
+    for built in [&[][..], &[&old, &new]] {
+        fixture.flake_builds(FLAKE_INSTALLABLE, built);
+
+        let error = fixture.compare(&old, FLAKE_SYSTEM.as_ref()).failure();
+
+        assert!(error.contains("instead of one"), "{error}");
+    }
+}
+
+#[test]
+fn a_flake_without_a_system_name_is_an_error() {
+    let fixture = Fixture::new();
+    let old = fixture.system("old", &["hello-0.0.1"], &[]);
+    let folder = fixture.flake_folder();
+
+    let error = fixture.compare(&old, &folder).failure();
+
+    assert!(error.contains("name the system in it"), "{error}");
 }
 
 #[test]

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Stands in for the real nix. It allows only a build that leaves no link behind and does not touch
+# flake.lock, so any other command fails the test that runs it.
+answers="${0%/*}/../answers"
+expected="build --extra-experimental-features nix-command flakes --no-link --print-out-paths --no-update-lock-file $(/bin/cat "$answers/installable")"
+if [ "$*" != "$expected" ]; then
+  echo "unexpected call: nix $*" >&2
+  exit 1
+fi
+/bin/cat "$answers/built"
+if [ -e "$answers/built.fail" ]; then
+  echo "error: the build is broken" >&2
+  exit 1
+fi

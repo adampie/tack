@@ -1,5 +1,5 @@
-//! Runs tack against a store made of plain folders, with a stand-in for `nix-store` that answers
-//! from files. CI has no Nix, and a stand-in can also fail in the ways a real one rarely does.
+//! Runs tack against a store made of plain folders, with stand-ins for `nix` and `nix-store` that
+//! answer from files. CI has no Nix, and stand-ins can also fail in the ways a real one rarely does.
 
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
@@ -23,9 +23,11 @@ impl Fixture {
             fs::create_dir_all(root.join(folder)).unwrap();
         }
         let root = fs::canonicalize(root).unwrap();
-        // A link, because running a script that a test has just written can fail with "text file busy".
-        let nix_store = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/nix-store");
-        symlink(nix_store, root.join("bin/nix-store")).unwrap();
+        // Links, because running a script that a test has just written can fail with "text file busy".
+        let stand_ins = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support");
+        for command in ["nix", "nix-store"] {
+            symlink(stand_ins.join(command), root.join("bin").join(command)).unwrap();
+        }
         Self { root }
     }
 
@@ -96,6 +98,23 @@ impl Fixture {
         let answers = self.answers(&self.store_path(&system_name(id)), "requisites");
         let closure = fs::read_to_string(&answers).unwrap();
         fs::write(answers, format!("{closure}{line}\n")).unwrap();
+    }
+
+    /// Sets what `nix build` prints for one installable. It refuses any other.
+    pub fn flake_builds(&self, installable: &str, systems: &[&PathBuf]) {
+        fs::write(self.root.join("answers/installable"), installable).unwrap();
+        write_lines(&self.root.join("answers/built"), systems);
+    }
+
+    pub fn fail_build(&self) {
+        fs::write(self.root.join("answers/built.fail"), "").unwrap();
+    }
+
+    pub fn flake_folder(&self) -> PathBuf {
+        let folder = self.root.join("flake");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("flake.nix"), "").unwrap();
+        folder
     }
 
     pub fn remove_nix_store(&self) {

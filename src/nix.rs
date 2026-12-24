@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const HASH_LENGTH: usize = 32;
 
@@ -70,14 +70,8 @@ pub struct System {
 
 impl System {
     pub fn read(path: &Path) -> Result<Self, String> {
-        let root = resolve(path).map_err(|error| {
-            let hint = if path.as_os_str().as_encoded_bytes().contains(&b'#') {
-                ". tack cannot build a flake yet, so build it first and pass ./result"
-            } else {
-                ""
-            };
-            format!("cannot read the system {}: {error}{hint}", path.display())
-        })?;
+        let root = resolve(path)
+            .map_err(|error| format!("cannot read the system {}: {error}", path.display()))?;
         let profile = resolve(&Path::new(root.path()).join("sw")).map_err(|error| {
             format!(
                 "{} is not a built system, because its sw profile cannot be read: {error}",
@@ -105,6 +99,38 @@ impl System {
             packages,
             closure,
         })
+    }
+}
+
+/// Builds a flake's system and returns its store path. This adds to the Nix store and changes nothing
+/// else.
+pub fn build(installable: &str) -> Result<PathBuf, String> {
+    let output = Command::new("nix")
+        .args([
+            "build",
+            "--extra-experimental-features",
+            "nix-command flakes",
+        ])
+        .args(["--no-link", "--print-out-paths"])
+        // Fail when flake.lock is out of date, because a later switch could lock other versions
+        // than the ones compared here.
+        .arg("--no-update-lock-file")
+        .arg(installable)
+        // Builds can take long, so let Nix show its progress and errors itself.
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|error| format!("cannot run nix: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("cannot build {installable} ({})", output.status));
+    }
+    let stdout =
+        String::from_utf8(output.stdout).map_err(|_| "nix build did not print UTF-8".to_owned())?;
+    match stdout.lines().collect::<Vec<_>>().as_slice() {
+        [path] => Ok(PathBuf::from(path)),
+        paths => Err(format!(
+            "nix build gave {} paths for {installable} instead of one",
+            paths.len()
+        )),
     }
 }
 
