@@ -1,0 +1,23 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["github>adampie/renovate-config:default.json5", "schedule:weekly"],
+  customManagers: [
+    {
+      customType: "regex",
+      managerFilePatterns: ["/^scripts/check\\.sh$/"],
+      matchStrings: ['zizmor_version="(?<currentValue>[^"]+)"'],
+      depNameTemplate: "zizmor",
+      datasourceTemplate: "pypi",
+    },
+  ],
+  packageRules: [
+    {
+      matchUpdateTypes: ["major"],
+      automerge: true,
+    },
+    {
+      matchManagers: ["rust-toolchain"],
+      enabled: false,
+    },
+  ],
+}
