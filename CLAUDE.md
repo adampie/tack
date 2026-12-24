@@ -9,9 +9,11 @@ If tack cannot finish a comparison, it must fail and say why. It must never prin
 leave something out, because people decide whether to switch from what it shows.
 
 When a PR is finished, take it out of draft and turn on auto-merge, so GitHub merges it once `Check`
-passes. Do not wait for Adam's approval: any file may change, including the checks. If a PR changes
-or removes a check or an existing test, say so and why at the top of its description, because nobody
-reads it before it merges. Never merge a PR directly, because that skips the checks.
+passes. GitHub refuses auto-merge once every check has finished, so leaving draft starts `Check`
+again: if it refuses, retry a few seconds later. Do not wait for Adam's approval: any file may
+change, including the checks. If a PR changes or removes a check or an existing test, say so and why
+at the top of its description, because nobody reads it before it merges. Never merge a PR directly,
+because that skips the checks.
 
 Ask Adam first only for what cannot be undone: publishing a crate or release, and rewriting `main`.
 Never commit a secret, because this repo is public. Never discard uncommitted work, because there is
