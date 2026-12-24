@@ -82,6 +82,7 @@ pub fn is_safe(value: &str) -> bool {
 }
 
 pub fn is_path(value: &str) -> bool {
+    // Anything can start with a slash, so a path has to have two parts, or start in a known folder.
     // Such as `token:/run/secrets/token` for systemd's LoadCredential, and its `%d/token`.
     let path = match value.split_once(":/") {
         Some((name, _)) if !name.is_empty() && name.chars().all(is_word) => {
@@ -90,15 +91,27 @@ pub fn is_path(value: &str) -> bool {
         _ => value,
     };
     let path = path.strip_prefix('-').unwrap_or(path);
-    let path = path.strip_prefix("%d").unwrap_or(path);
-    let path = match path.split_once('/') {
-        Some((start, _)) if start == "~" || is_variable(start) => &path[start.len()..],
-        _ => path,
+    let (path, is_in_folder) = match path.split_once('/') {
+        Some((start, _)) if start == "%d" || is_folder_variable(start) => {
+            (&path[start.len()..], true)
+        }
+        Some(("~", rest)) => (&path[1..], rest.starts_with('.')),
+        _ => (path, false),
     };
     path.starts_with('/')
+        && (is_in_folder || path[1..].contains('/'))
+        && !path[1..].split('/').any(|part| part.contains(':'))
         && !path.starts_with("//")
         && !path.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';'))
         && !looks_random(path)
+}
+
+/// Such as `$CREDENTIALS_DIRECTORY`. Anything can follow another variable.
+fn is_folder_variable(start: &str) -> bool {
+    is_variable(start)
+        && ["DIR", "PATH", "HOME", "ROOT", "CREDENTIALS"]
+            .iter()
+            .any(|word| start.contains(word))
 }
 
 fn is_word(c: char) -> bool {
@@ -139,6 +152,9 @@ fn is_reader(value: &str) -> bool {
         READERS.iter().any(|reader| command.starts_with(reader))
             && !command.contains(['|', ';', '&', '(', '`'])
             && !command.contains("<<")
+            && !["--session", "--set", " -p ", "--password", "--token"]
+                .iter()
+                .any(|flag| command.contains(flag))
             && !command.split(is_not_word).any(looks_random)
     })
 }

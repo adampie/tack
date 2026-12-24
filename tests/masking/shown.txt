@@ -155,6 +155,8 @@ ExecStart=/bin/a
 ==== bin/run
 Environment="TOKEN_FILE=/run/secrets/token"
 ==== bin/run
+Environment=TOKEN_URL=https://example.org/token
+==== bin/run
 ConditionPathExists=/run/secrets/db
 ==== bin/run
 PrivateKeyFile=/run/secrets/wg0

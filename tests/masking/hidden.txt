@@ -193,6 +193,15 @@ foo = @S@
 ==== a.ini
 [secrets [x]]
 foo = @S@
+==== a.toml
+[a."x=secret"]
+d="@S@"
+==== a.conf
+password = /@S@+x==
+==== a.conf
+password = "/@S@"
+==== a.conf
+password/@S@
 ==== a.conf
 password optional @S@
 ==== a.conf
@@ -360,6 +369,175 @@ credentials "x" {
 @S@
 EOT
 }
+==== a.conf
+token = process.env.TOKEN || "@S@";
+==== a.conf
+token = ENV["TOKEN"] || "@S@"
+==== a.conf
+password = yes - @S@
+==== a.conf
+password: no -@S@
+==== a.conf
+password = no;@S@
+==== a.conf
+password = "yes"@S@
+==== a.conf
+password = /a -@S@
+==== a.conf
+password = @S@:/x
+==== a.conf
+PASS=@S@:/b
+==== a.yaml
+jwt: |
+  @S@
+==== a.yaml
+client_key:
+  @S@
+==== a.json
+{
+"client_key":
+  "@S@"
+}
+==== a.nix
+app_key = ''
+  @S@
+'';
+==== a.yaml
+otp:
+  - @S@
+==== a.hcl
+master_key = [
+  "@S@"
+]
+==== a.hcl
+master_key {
+  x = @S@
+}
+==== a.conf
+community @S@
+==== a.conf
+community @S@;
+==== a.conf
+wep_key0 @S@
+==== a.conf
+join_key @S@
+==== a.conf
+pin "@S@"
+==== a.conf
+rootpw @S@ # note
+==== a.conf
+pass_hash: @S@
+==== a.conf
+key_hex = @S@
+==== a.conf
+aes_key_b64: @S@
+==== a.conf
+pin_code = @S@
+==== a.conf
+auth_string = @S@
+==== a.conf
+seed_phrase: @S@
+==== a.conf
+community_string: @S@
+==== a.conf
+smtp_pw_prod: @S@
+==== a.conf
+app_key_prod: @S@
+==== a.conf
+master_keys: ["@S@"]
+==== a.conf
+DB_PASS_RO=@S@
+==== a.conf
+appkey = @S@
+==== a.conf
+cryptkey = @S@
+==== a.conf
+joinkey=@S@
+==== a.conf
+JWTKey: @S@
+==== a.conf
+AWSKey: @S@
+==== a.conf
+PROXY_PASS=@S@
+==== a.conf
+proxyPass: @S@
+==== a.conf
+GRPC_PASS=@S@
+==== a.conf
+MEMCACHED_PASS=@S@
+==== a.conf
+old_key = @S@
+==== a.conf
+NEW_KEY=@S@
+==== a.conf
+SSL_KEY=@S@
+==== a.conf
+tls_key = "@S@"
+==== a.conf
+ssh_key: @S@
+==== a.xml
+<smtp_pass id="1">@S@</smtp_pass>
+==== a.xml
+<pin a="1">@S@</pin>
+==== a.json
+{
+ "value":"@S@",
+ "x":{
+  "a":1
+ },
+ "name":"DB_PASSWORD"
+}
+==== a.json
+{
+ "value":"@S@",
+ "x":[
+  1
+ ],
+ "name":"DB_PASSWORD"
+}
+==== a.json
+{
+  "secret-2":
+  ["@S@"]
+}
+==== a.yaml
+token2:
+"@S@"
+==== gitconfig
+[secrets "a,b"]
+x = @S@
+==== a.toml
+[secrets."a[0]"]
+x = "@S@"
+==== a.yaml
+kind: Secret # x
+data:
+  a: @S@
+==== a.json
+{"data":{"a":"@S@"},"kind":"Secret"}
+==== a.yaml
+kind: Secret
+binaryData:
+  a: @S@
+==== a.nix
+kind = "Secret";
+data = { a = "@S@"; };
+==== a.conf
+db/password @S@
+==== a.conf
+/etc/x/password "@S@"
+==== a.yaml
+k: |
+  Private-Lines: 2
+  @S@
+  Private-MAC: x
+==== a.yaml
+password: "} @S@
+
+@S@"
+==== a.toml
+password = """] @S@
+@S@"""
 ==== bin/run
 mytool --token @S@ --verbose
 ==== bin/run
@@ -668,6 +846,9 @@ TOKEN="${TOKEN:-@S@}"
 T="${API_TOKEN:-@S@}"
 ==== bin/run
 TOKEN="abc""@S@"
+==== bin/run
+TOKEN=x
+TOKEN="$TOKEN"@S@
 ==== bin/run
 TOKEN=$'@S@'
 ==== bin/run
@@ -1241,6 +1422,14 @@ requests.get(u, auth=("me", "@S@"))
 ==== bin/run
 requests.get(u, auth=HTTPBasicAuth("me", "@S@"))
 ==== bin/run
+requests.get(
+    u,
+    auth=(
+        "me",
+        "@S@",
+    ),
+)
+==== bin/run
 set_password(
     "me",
     "@S@",
@@ -1258,6 +1447,8 @@ h = {"Authorization": "Bearer " + "@S@"}
 subprocess.run(["a", "--token", "@S@"])
 ==== bin/run
 subprocess.run(["a", "--pass", "@S@"])
+==== bin/run
+subprocess.run(["sshpass", "-p", "@S@", "ssh"])
 ==== bin/run
 subprocess.run([
     "a",
@@ -1462,3 +1653,676 @@ awk -v token=@S@ '{print}' a
        "@S@")) a)
 ==== bin/run
 var token = "@S@"
+==== bin/run
+TOKEN="$TOKEN"@S@
+==== bin/run
+TOKEN=${TOKEN}@S@
+==== bin/run
+TOKEN="${PREFIX}@S@"
+==== bin/run
+TOKEN=$PREFIX/@S@
+==== bin/run
+TOKEN=$PREFIX-@S@
+==== bin/run
+[ "$TOKEN" = @S@ ] && ok
+==== bin/run
+[[ $TOKEN == @S@ ]] && ok
+==== bin/run
+[ "$TOKEN" != "@S@" ] && ok
+==== bin/run
+[[ $TOKEN != @S@ ]] && ok
+==== bin/run
+[[ "$TOKEN" =~ ^@S@$ ]] && ok
+==== bin/run
+[ -z "$TOKEN" ] && [ "$1" = @S@ ]
+==== bin/run
+[ -n "$TOKEN" ] || TOKEN=@S@
+==== bin/run
+test -n "$DB_PASS" || DB_PASS=@S@
+==== bin/run
+[ -z "$TOKEN" ]; TOKEN=@S@
+==== bin/run
+TOKEN="${TOKEN:-${OTHER:-@S@}}"
+==== bin/run
+TOKEN=${A_B-@S@}
+==== bin/run
+TOKEN=${A_B:+@S@}
+==== bin/run
+TOKEN=${TOKEN/x/@S@}
+==== bin/run
+echo "$TOKEN" | grep -q @S@
+==== bin/run
+case "$TOKEN" in @S@) ok ;; esac
+==== bin/run
+a "$TOKEN" --pass @S@
+==== bin/run
+curl -H "Authorization: Bearer $TOKEN@S@" https://example.org
+==== bin/run
+curl -H "Authorization: $TOKEN" -H "X-Api-Key: @S@" https://example.org
+==== bin/run
+export DB_PASSWORD='$HUNTER_@S@'
+==== bin/run
+printf '%s%s' "$TOKEN" @S@ > /etc/a/token
+==== bin/run
+psql "postgres://$DB_USER:@S@@db/x"
+==== bin/run
+psql "postgres://me:$PW@S@@db/x"
+==== bin/run
+$token = "@S@";
+==== bin/run
+$token = q(@S@);
+==== bin/run
+$password='@S@';
+==== bin/run
+$config['db_password'] = '@S@';
+==== bin/run
+if ($token eq "@S@") {
+==== bin/run
+if ($token -eq "@S@") {
+==== bin/run
+test $token = @S@
+==== bin/run
+contains $token @S@
+==== bin/run
+if ($token === "@S@") {
+==== bin/run
+a --token-file /run/secrets/a --pass @S@
+==== bin/run
+a --token /run/secrets/a:@S@
+==== bin/run
+/run/secrets/a=@S@
+==== bin/run
+export DB_PASSWORD=/@S@
+==== bin/run
+export DB_PASSWORD="/@S@"
+==== bin/run
+export DB_PASSWORD='~/@S@'
+==== bin/run
+DB_PASSWORD="a:/@S@"
+==== bin/run
+API_TOKEN=me:/@S@
+==== bin/run
+SetCredential=token:/@S@
+==== bin/run
+API_TOKEN=-/@S@
+==== bin/run
+cat /run/secrets/a; echo @S@ | passwd me
+==== bin/run
+echo @S@ > "$SECRET_FILE"
+==== bin/run
+echo @S@ > "$RUNTIME/token"
+==== bin/run
+echo @S@ > token
+==== bin/run
+echo @S@ > password.txt
+==== bin/run
+printf @S@ > /run/secrets/a
+==== bin/run
+echo -n @S@ >/run/secrets/a
+==== bin/run
+echo /@S@ > /run/secrets/a
+==== bin/run
+echo "a|@S@" > /run/secrets/a
+==== bin/run
+echo "a\"@S@" > /run/secrets/a
+==== bin/run
+echo -- @S@ > /run/secrets/a
+==== bin/run
+printf %@S@ > /run/secrets/a
+==== bin/run
+echo a > /tmp/x; echo @S@ > /run/secrets/a
+==== bin/run
+echo start | logger; echo @S@ | passwd me
+==== bin/run
+echo hi 2>&1; echo "@S@" > /run/secrets/a
+==== bin/run
+> /run/secrets/a echo @S@
+==== bin/run
+echo > /run/secrets/a @S@
+==== bin/run
+echo @S@ >> /run/secrets/a
+==== bin/run
+echo @S@ &> /run/secrets/a
+==== bin/run
+echo @S@ 1> /run/secrets/a
+==== bin/run
+print -r -- @S@ > /run/secrets/a
+==== bin/run
+{ echo user; echo @S@; } > /run/secrets/a
+==== bin/run
+(echo @S@) > /run/secrets/a
+==== bin/run
+echo -e "me\n@S@" | passwd
+==== bin/run
+echo @S@ \
+  > /run/secrets/a
+==== bin/run
+echo @S@ \
+  | passwd me
+==== bin/run
+echo @S@ |
+  passwd me
+==== bin/run
+printf '%s\n%s\n' '@S@' '@S@' |
+  smbpasswd -a me
+==== bin/run
+yes @S@ | passwd me
+==== bin/run
+cat <<< @S@ > /run/secrets/a
+==== bin/run
+cat > /run/secrets/a <<< @S@
+==== bin/run
+kinit me <<< @S@
+==== bin/run
+passwd <<<"@S@"
+==== bin/run
+echo @S@ | dd of=/run/secrets/a
+==== bin/run
+echo @S@ | sponge /run/secrets/a
+==== bin/run
+echo @S@ | install -m600 /dev/stdin /run/secrets/a
+==== bin/run
+echo @S@ | sudo tee /run/secrets/a
+==== bin/run
+echo @S@ | tee token
+==== bin/run
+echo @S@ > /run/secrets/a; and echo ok
+==== bin/run
+open("/run/secrets/a", "w").write("@S@")
+==== bin/run
+Path("/run/secrets/a").write_text("@S@")
+==== bin/run
+TOKEN=$(cat /run/secrets/a)@S@
+==== bin/run
+TOKEN="$(cat /run/secrets/a)@S@"
+==== bin/run
+TOKEN=$(cat /run/secrets/a || echo @S@)
+==== bin/run
+TOKEN=$(cat /run/a) SECRET=@S@
+==== bin/run
+TOKEN=$(head -1 <<< @S@)
+==== bin/run
+TOKEN=$(cat <(echo @S@))
+==== bin/run
+TOKEN=$(tr -d '\n' <<< "@S@")
+==== bin/run
+TOKEN=$(sops --set '["a"] "@S@"' a.yaml)
+==== bin/run
+TOKEN=$(op read op://a/b --session @S@)
+==== bin/run
+TOKEN=$(security find-generic-password -s a -w -p @S@)
+==== bin/run
+TOKEN=$(cat <<'X'
+@S@
+X
+)
+==== bin/run
+TOKEN=$(cat /run/a) || TOKEN=@S@
+==== bin/run
+token = os.environ["TOKEN"] or "@S@"
+==== bin/run
+token = os.getenv("TOKEN") or "@S@"
+==== bin/run
+token = ENV["TOKEN"] || "@S@"
+==== bin/run
+const token = process.env.TOKEN || "@S@";
+==== bin/run
+const token = process.env.TOKEN ?? '@S@';
+==== bin/run
+const token = process.env.TOKEN ? process.env.TOKEN : "@S@";
+==== bin/run
+const token = process.env.TOKEN ||
+  "@S@";
+==== bin/run
+token = os.environ["TOKEN"] \
+  or "@S@"
+==== bin/run
+token = (
+    os.getenv("TOKEN")
+    or "@S@"
+)
+==== bin/run
+my $token = $ENV{TOKEN} || "@S@";
+==== bin/run
+my $token = $ENV{TOKEN}
+  || "@S@";
+==== bin/run
+$token = "@S@" unless $token;
+==== bin/run
+token = os.getenv("TOKEN") if x else "@S@"
+==== bin/run
+const token = process.env.TOKEN||"@S@";
+==== bin/run
+token = os.environ["TOKEN"] + "@S@"
+==== bin/run
+token = getpass.getpass("a") or "@S@"
+==== bin/run
+password=yes@S@
+==== bin/run
+password = no @S@ here
+==== bin/run
+password = "true @S@"
+==== bin/run
+PASSWORD=on SECRET=@S@
+==== bin/run
+auth = basic @S@
+==== bin/run
+auth: basic me:@S@
+==== bin/run
+smtp_auth=login:@S@
+==== bin/run
+token = None or "@S@"
+==== bin/run
+const token = null ?? "@S@"
+==== bin/run
+{"token": null, "password": "@S@"}
+==== bin/run
+f(token=False, password="@S@")
+==== bin/run
+tokens = [None, "@S@"]
+==== bin/run
+tokens=("$A_TOKEN" "@S@")
+==== bin/run
+tokens=(/run/a "@S@")
+==== bin/run
+secrets = ["/run/a", "@S@"]
+==== bin/run
+creds = ($DB_USER, "@S@")
+==== bin/run
+creds="$DB_USER:@S@"
+==== bin/run
+set -x TOKEN $PREFIX_A @S@
+==== bin/run
+set_password /etc/a @S@
+==== bin/run
+Authorization: Bearer $A_B @S@
+==== bin/run
+sudo -u me mysql -p@S@
+==== bin/run
+LC_ALL=C mysql -u root -p@S@
+==== bin/run
+"/nix/store/…-mariadb/bin/mysql" -p@S@
+==== bin/run
+"$MYSQL" -u root -p@S@
+==== bin/run
+${pkgs}/bin/mysql -p@S@
+==== bin/run
+x=$(mysql -N -p@S@ -e 'a')
+==== bin/run
+x=`mysql -N -p@S@ -e 'a'`
+==== bin/run
+x="$(mysql -N -p@S@ -e 'a')"
+==== bin/run
+cd /;mysql -p@S@
+==== bin/run
+cat a|mysql -p@S@
+==== bin/run
+mysql -u root \
+  -p@S@ db
+==== bin/run
+curl -fsS \
+  -u me:@S@ \
+  https://example.org
+==== bin/run
+curl -fsS \
+  -u "me:@S@" \
+  https://example.org
+==== bin/run
+sshpass \
+  -p @S@ ssh a
+==== bin/run
+redis-cli -h a \
+  -a @S@
+==== bin/run
+docker login \
+  -u me \
+  -p @S@ \
+  registry.example.org
+==== bin/run
+<string>curl</string>
+<string>-u</string>
+<string>me:@S@</string>
+==== bin/run
+[
+  "curl",
+  "-u",
+  "me:@S@"
+]
+==== bin/run
+[
+  "sshpass",
+  "-p",
+  "@S@"
+]
+==== bin/run
+<string>sshpass</string><string>-p</string><string>@S@</string>
+==== bin/run
+curl -fsSu me:@S@ https://example.org
+==== bin/run
+curl -Lu me:@S@ https://example.org
+==== bin/run
+curl -kLsu me:@S@ https://example.org
+==== bin/run
+curl -u"me:@S@" https://example.org
+==== bin/run
+curl -u 1234:@S@ https://example.org
+==== bin/run
+curl -u :@S@ https://example.org
+==== bin/run
+curl -u "$USER:@S@" https://example.org
+==== bin/run
+curl -u "${USER}:@S@" https://example.org
+==== bin/run
+curl --cookie "a=1; sid=@S@" https://example.org
+==== bin/run
+xh -a me:@S@ https://example.org
+==== bin/run
+http -a me:@S@ GET https://example.org
+==== bin/run
+wget --proxy-passwd=@S@ a
+==== bin/run
+curl -u me:/@S@ https://example.org
+==== bin/run
+curl -u me:%@S@ https://example.org
+==== bin/run
+curl -u "me:a @S@" https://example.org
+==== bin/run
+curl -u me:a,@S@ https://example.org
+==== bin/run
+curl -u 'me:a)@S@' https://example.org
+==== bin/run
+mysql -pa,@S@ db
+==== bin/run
+mysql -p'a]@S@' db
+==== bin/run
+mysql -p'a @S@' db
+==== bin/run
+mysql -p/@S@ db
+==== bin/run
+sshpass -p -@S@ ssh a
+==== bin/run
+sshpass -p "a\"@S@" ssh a
+==== bin/run
+redis-cli --pass @S@
+==== bin/run
+docker login -p @S@ -u me
+==== bin/run
+podman login -u=me -p=@S@ r.example.org
+==== bin/run
+docker login -u me -p="@S@"
+==== bin/run
+sh -c "mysql -u root -p@S@ db"
+==== bin/run
+bash -c 'mysql -u root -p"@S@" db'
+==== bin/run
+ssh host "mysql -u root -p@S@"
+==== bin/run
+sh -c 'curl -u me:@S@ https://example.org'
+==== bin/run
+RUN+="/bin/curl -u me:@S@ https://example.org"
+==== bin/run
+ExecStart=/nix/store/…-curl-8/bin/curl -u me:@S@ https://example.org
+==== bin/run
+ExecStart=-/bin/mysql -p@S@
+==== bin/run
+ExecStart=+/bin/sshpass -p @S@ ssh a
+==== bin/run
+exec "/nix/store/…-a/bin/.curl-wrapped" -u me:@S@ https://a
+==== bin/run
+alias m='mysql -u root -p@S@'
+==== bin/run
+abbr -a c 'curl -u me:@S@ https://a'
+==== bin/run
+nice -n 10 mysql -p@S@
+==== bin/run
+xargs -n1 curl -u me:@S@
+==== bin/run
+git clone https://oauth2:@S@@example.org/x
+==== bin/run
+a http://b.example http://me:@S@@example.org
+==== bin/run
+psql postgres://me%40x:@S@@db/x
+==== bin/run
+psql "postgres://me:a?@S@@db/x"
+==== bin/run
+psql "postgres://me:a#@S@@db/x"
+==== bin/run
+psql "postgres://me:a'@S@@db/x"
+==== bin/run
+psql "postgres://me:a%2F@S@@db/x"
+==== bin/run
+psql "postgres://me:/@S@@db/x"
+==== bin/run
+git clone "https://x:$A_B@S@@example.org/x"
+==== bin/run
+rsync me:@S@@10.0.0.1::x y
+==== bin/run
+a me@example.org:@S@@smtp.example.org:587
+==== bin/run
+rsync git:@S@@host::x
+==== bin/run
+DSN=docker:@S@@tcp(db)/x
+==== bin/run
+DSN=github:@S@@unix(/run/a)/x
+==== bin/run
+cat > /run/secret << EOF # it's
+@S@
+EOF
+==== bin/run
+cat << EOF | sudo tee /run/secrets/a
+@S@
+EOF
+==== bin/run
+passwd me << EOF
+@S@
+EOF
+==== bin/run
+chpasswd <<EOF
+me:@S@
+EOF
+==== bin/run
+cryptsetup luksOpen /dev/a b <<EOF
+@S@
+EOF
+==== bin/run
+base64 -d <<EOF > /run/a
+@S@
+EOF
+==== bin/run
+cat > /run/secret <<EOF1
+@S@
+EOF1
+==== bin/run
+cat > /run/secret <<END-OF
+@S@
+END-OF
+==== bin/run
+cat > /run/secret <<'END OF'
+@S@
+END OF
+==== bin/run
+cat > /run/secret <<\EOF
+@S@
+EOF
+==== bin/run
+cat > /run/secret <<.
+@S@
+.
+==== bin/run
+cat > /run/secret <<!
+@S@
+!
+==== bin/run
+cat > /run/secret <<__END__
+@S@
+__END__
+==== bin/run
+cat > /run/secret <<EOF
+a
+EOF
+cat > /run/secret <<EOF
+@S@
+EOF
+==== bin/run
+cat > /run/secret <<EOF
+  EOF
+@S@
+EOF
+==== bin/run
+cat > /run/secret <<EOF
+EOF2
+@S@
+EOF
+==== bin/run
+cat > /run/secret <<EOF && \
+@S@
+EOF
+==== bin/run
+write_secret <<EOF
+@S@
+EOF
+==== bin/run
+cat > "$CREDENTIALS_DIRECTORY/a" <<EOF
+@S@
+EOF
+==== bin/run
+cat > /run/a-secrets.service <<EOF
+Environment=X_KEY=@S@
+EOF
+==== bin/run
+cat > /run/secrets/a <<EOF
+x: @S@
+EOF
+==== bin/run
+f /run/secrets/a - - - - @S@
+==== bin/run
+f+! /run/secrets/a 0600 root root - @S@
+==== bin/run
+f~ /run/secrets/a 0600 root root - @S@
+==== bin/run
+f	/run/secrets/a	0600	root	root	-	@S@
+==== bin/run
+f /run/secrets/a 0600 root root - a @S@
+==== bin/run
+f /run/secrets/a 0600 root root - /@S@
+==== bin/run
+f /run/secrets/a 0600 root root - 0600@S@
+==== bin/run
+f "/run/secrets/a" 0600 root root - @S@
+==== bin/run
+w+ /run/a/token - - - - @S@
+==== bin/run
+d /run/secrets 0700
+f /run/secrets/a 0600 root root - @S@
+==== bin/run
+f %t/token 0600 root root - @S@
+==== bin/run
+After=a-token.service X_TOKEN=@S@
+==== bin/run
+API_TOKEN=@S@.service
+==== bin/run
+API_TOKEN=abc@S@.target
+==== bin/run
+secrets.mount=@S@
+==== bin/run
+password-stdin=@S@
+==== bin/run
+PASSWORD_STDIN=@S@
+==== bin/run
+app/token @S@
+==== bin/run
+security add-generic-password -s app/token -w @S@
+==== bin/run
+vault kv put secret/db value=@S@
+==== bin/run
+vault kv put secret/db password=@S@
+==== bin/run
+vault kv put secret/db x=@S@
+==== bin/run
+aws ssm put-parameter --name /app/token --value @S@
+==== bin/run
+aws secretsmanager create-secret --name a --secret-string @S@
+==== bin/run
+aws secretsmanager put-secret-value --secret-id /a/token --secret-string '{"x":"@S@"}'
+==== bin/run
+consul kv put app/token @S@
+==== bin/run
+etcdctl put /app/password @S@
+==== bin/run
+redis-cli set app/token @S@
+==== bin/run
+git config url."https://x:@S@@github.com/".insteadOf https://github.com/
+==== bin/run
+kubectl create secret generic a --from-literal=x=@S@
+==== bin/run
+kubectl create secret generic a --from-literal x=@S@
+==== bin/run
+npm config set //r.example.org/:_authToken @S@
+==== bin/run
+pip config set global.index-url https://__token__:@S@@example.org/simple
+==== bin/run
+cachix authtoken @S@
+==== bin/run
+op item create --title a password=@S@
+==== bin/run
+op item create "x[password]=@S@"
+==== bin/run
+gh secret set A --body @S@
+==== bin/run
+fly secrets set A=@S@
+==== bin/run
+echo @S@ | systemd-creds encrypt - /etc/a.cred
+==== bin/run
+systemd-run --setenv=X_KEY=@S@ a
+==== bin/run
+systemctl set-environment X_TOKEN=@S@
+==== bin/run
+launchctl setenv OPENAI_KEY @S@
+==== bin/run
+launchctl setenv DB_PASS @S@
+==== bin/run
+docker run -e DB_PASS=@S@ a
+==== bin/run
+docker run -e "DB_PWD=@S@" a
+==== bin/run
+docker run --env MYSQL_ROOT_PASSWORD=@S@ a
+==== bin/run
+docker build --build-arg NPM_AUTH=@S@ .
+==== bin/run
+printf @S@ | secret-tool store --label=a b c
+==== bin/run
+echo @S@ | pass insert -e a
+==== bin/run
+echo @S@ | wg pubkey
+==== bin/run
+echo @S@ | wg set wg0 private-key /dev/stdin
+==== bin/run
+echo @S@ | gpg --passphrase-fd 0 --batch -d a
+==== bin/run
+echo @S@ | openssl rsa -passin stdin
+==== bin/run
+(echo @S@; echo @S@) | smbpasswd -s -a me
+==== bin/run
+echo @S@ | restic -r a --password-file /dev/stdin backup
+==== bin/run
+echo @S@ | su -c a
+==== bin/run
+mount -t cifs //a/b /c -o username=me,password=@S@
+==== bin/run
+mount -t cifs //a/b /c -o user=me,pass=@S@,uid=1
+==== bin/run
+mount -t cifs //a/b /c -o credentials=/run/a,pass=@S@
+==== bin/run
+echo @S@ | zfs load-key a
+==== bin/run
+printf @S@ | cryptsetup open /dev/a b
+==== bin/run
+pppd user me password @S@
+==== bin/run
+wpa_cli set_network 0 psk '"@S@"'
+==== bin/run
+nmcli con modify a wifi-sec.psk @S@
+==== bin/run
+nmcli con modify a vpn.secrets "x=@S@"
+==== bin/run
+TS_AUTHKEY=@S@ tailscaled

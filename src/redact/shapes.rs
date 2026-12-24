@@ -71,8 +71,15 @@ pub fn hide_url_secrets(line: &str) -> String {
             .iter()
             .any(|end| before.ends_with(end));
         let url = &after[..after.floor_char_boundary(MAX_URL)];
+        // The other quote can be part of the password.
+        let scheme = before[..at].trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '+');
+        let quote = scheme
+            .chars()
+            .next_back()
+            .filter(|c| matches!(c, '"' | '\''));
+        let is_quote = |c| quote.map_or(matches!(c, '"' | '\''), |quote| c == quote);
         let end = url
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+            .find(|c: char| c.is_whitespace() || is_quote(c) || matches!(c, '<' | '>'))
             .unwrap_or(url.len());
         let url = &url[..end];
         rest = &after[end..];
@@ -113,7 +120,7 @@ fn login(url: &str) -> Option<(&str, Option<&str>, usize)> {
     }
     // A password can hold a slash that nobody escaped. After a host there would be a port.
     let (user, rest) = url[..host_end].split_once(':')?;
-    let is_port = rest.bytes().all(|byte| byte.is_ascii_digit());
+    let is_port = !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit());
     if is_port || user.starts_with('[') {
         return None;
     }
