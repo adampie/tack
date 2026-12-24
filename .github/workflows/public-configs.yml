@@ -1,69 +1,110 @@
-# Temporary: finds out which public configs can be built mostly from the cache.
-name: Probe public configs
+# Compares versions of other people's public systems, to find what our own tests miss. This builds
+# code from strangers, so the job has no secrets and a token that can only read. It is not part of
+# Check, so a config that stops building cannot block a merge. The logs are public: they show counts,
+# and never a plan.
+name: Public configs
+
 on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
   pull_request:
-    paths: [.github/workflows/public-configs.yml]
+    paths:
+      - .github/workflows/public-configs.yml
+      - scripts/compare-public-config.sh
+      - tests/public_configs.rs
+      - tests/support/check.rs
+
 permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  probe:
-    name: ${{ matrix.repo }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+  compare:
+    name: ${{ matrix.repo }} ${{ matrix.host }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    permissions:
+      contents: read # to check out this repo
     strategy:
       fail-fast: false
       matrix:
-        repo:
-          - Misterio77/nix-config
-          - Mic92/dotfiles
-          - fufexan/dotfiles
-          - gvolpe/nix-config
-          - wimpysworld/nix-config
-          - ryan4yin/nix-config
-          - dustinlyons/nixos-config
-          - nix-community/infra
-          - jakehamilton/config
-          - hlissner/dotfiles
-          - viperML/dotfiles
-          - barrucadu/nixfiles
-          - NixOS/infra
-          - chvp/nixos-config
-          - Baitinq/nixos-config
-          - LongerHV/nixos-configuration
-          - mitchellh/nixos-config
-          - malob/nixpkgs
-          - MatthiasBenaets/nix-config
-          - kclejeune/system
-          - shaunsingh/nix-darwin-dotfiles
-          - AlexNabokikh/nix-config
-          - khaneliya/khanelinix
-          - lovesegfault/nix-config
-          - heywoodlh/nixos-configs
-          - ironicbadger/nix-config
-          - TLATER/dotfiles
-          - Xe/nixos-configs
+        # Commits are fixed, so a new failure comes from tack and not from someone's new config.
+        include:
+          # NixOS with Home Manager, small.
+          - repo: dustinlyons/nixos-config
+            host: x86_64-linux
+            old: 0347168b0ce80d6eaf4e0a6d3fda5651ea5d7656
+            new: f6d0b70b6773bcbfa3310a9387d37d7b4f807446
+            runner: ubuntu-latest
+          # NixOS servers.
+          - repo: nix-community/infra
+            host: web01
+            old: c7d60e86404d56121951a96aa69738d03e69e9b1
+            new: f9cc6ffc8aab1aaad55624ad64deda8f1f87e37d
+            runner: ubuntu-latest
+          - repo: NixOS/infra
+            host: caliban
+            old: c5cd60b8664ce338728c4f68aa8a2ede1bcd2a6d
+            new: 62c67c2eb2ba57ea4a91cba60fbc8892a31424ac
+            runner: ubuntu-latest
+          - repo: barrucadu/nixfiles
+            host: yuggoth
+            old: 89612e724243876db2696b466161ccb70194954b
+            new: 5f885fe4e0ec47e82c3327a4525a4c1a4e8b8c81
+            runner: ubuntu-latest
+          # NixOS desktops with Home Manager, large.
+          - repo: gvolpe/nix-config
+            host: dell-xps
+            old: 57dea832234f3991d5065a63aa4c678adb11c842
+            new: 3dffa5ac2d95cdfc057564b71789890750d930bc
+            runner: ubuntu-latest
+          - repo: chvp/nixos-config
+            host: purelake
+            old: 357a3302fb1fcf03fe334de7923d512854670fa2
+            new: ebdc6f4674eff723452f593b0437aea8d972db6a
+            runner: ubuntu-latest
+          # nix-darwin, small.
+          - repo: dustinlyons/nixos-config
+            host: macbook
+            old: 0347168b0ce80d6eaf4e0a6d3fda5651ea5d7656
+            new: f6d0b70b6773bcbfa3310a9387d37d7b4f807446
+            runner: macos-latest
+          - repo: NixOS/infra
+            host: crunchy-frog
+            old: c5cd60b8664ce338728c4f68aa8a2ede1bcd2a6d
+            new: 62c67c2eb2ba57ea4a91cba60fbc8892a31424ac
+            runner: macos-latest
+          # nix-darwin with Home Manager, larger.
+          - repo: wimpysworld/nix-config
+            host: traya
+            old: 8dfe7b3896407ab680c88bc45630f398efc8a689
+            new: d35ebbe808b434ffb71404f3d64e7a54dff71415
+            runner: macos-latest
+          - repo: AlexNabokikh/nix-config
+            host: PL-OLX-KCGXHGK3PY
+            old: 87fa92e00ce09c5fd9e58a148bb3f0b50f258995
+            new: 032c5bf6e960290cb38f262a334b7066ff3faf68
+            runner: macos-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           github_access_token: ""
           extra_nix_config: |
             sandbox = true
             accept-flake-config = false
-      - shell: bash
+      - name: Make room for two systems
+        if: runner.os == 'Linux'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+      - name: Compare
+        run: scripts/compare-public-config.sh "$REPO" "$HOST" "$OLD" "$NEW"
         env:
           REPO: ${{ matrix.repo }}
-        run: |
-          set -uo pipefail
-          unset GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN
-          git clone -q --filter=blob:none --no-checkout "https://github.com/$REPO" src || exit 1
-          git -C src log -n 60 --format='%H %cs' -- flake.lock | awk 'NR==1||NR==4||NR==10||NR==25' | tee revs
-          rev=$(head -1 revs | cut -d' ' -f1)
-          flake="github:$REPO/$rev"
-          for set in nixosConfigurations darwinConfigurations; do
-            names=$(timeout 200 nix eval --raw "$flake#$set" --apply 'x: builtins.concatStringsSep "\n" (builtins.attrNames x)' </dev/null 2>err) || { echo "$set: $(grep -m1 error: err | cut -c1-150)"; continue; }
-            echo "$set: $(echo "$names" | tr '\n' ' ')"
-            for name in $(echo "$names" | head -8); do
-              timeout 300 nix build --dry-run "$flake#$set.\"$name\".config.system.build.toplevel" </dev/null >/dev/null 2>err
-              code=$?
-              echo "RESULT $REPO $set $name exit=$code $(grep -E 'will be (built|fetched)' err | tr '\n' ' ') $([ $code = 0 ] || grep error: err | tail -1 | cut -c1-200)"
-            done
-          done
+          HOST: ${{ matrix.host }}
+          OLD: ${{ matrix.old }}
+          NEW: ${{ matrix.new }}
