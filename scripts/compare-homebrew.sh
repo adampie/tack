@@ -71,7 +71,7 @@ compare_apps() {
   echo "== Plan with an app, and what Homebrew says about it"
   time plan | tee "$work/plan"
   sudo rm -r "/Applications/Tack test.app"
-  brew bundle check --verbose --file="$work/apps" </dev/null | tee "$work/check" || true
+  brew bundle check --verbose --file="$work/apps" </dev/null 2>&1 | tee "$work/check" || true
   grep -qF "+ \"$name\" = \"$version\"" "$work/plan"
   grep -qE "Spotlight has not indexed .*Tack test" "$work/plan"
   grep -qF "App $name needs to be installed" "$work/check"
