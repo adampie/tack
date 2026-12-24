@@ -126,8 +126,12 @@ const READERS: &[&str] = &[
 /// How many lines one command can go on for.
 const MAX_LINES: usize = 50;
 
+/// Whether hiding the commands could have hidden a name or a quote that lines below depend on.
+pub type HidName = bool;
+
 /// Hides the secrets in every command, including those that go on over several lines.
-pub fn hide_all(lines: &[String]) -> Vec<String> {
+pub fn hide_all(lines: &[String]) -> (Vec<String>, HidName) {
+    let mut hid_name = false;
     let mut shown = Vec::with_capacity(lines.len());
     while let Some(first) = lines.get(shown.len()) {
         let rest = &lines[shown.len()..];
@@ -137,26 +141,29 @@ pub fn hide_all(lines: &[String]) -> Vec<String> {
         let count = rest.iter().take(MAX_LINES).take_while(goes_on).count() + 1;
         if count > 1 {
             let command = &rest[..count.min(rest.len())];
-            shown.extend(hide_in(command, |line| {
+            let (hidden, goes_on) = hide_in(command, |line| {
                 // A command that is commented out has the sign on every line.
                 let text = line.trim_start_matches([' ', '\t', '#']);
                 let start = line.len() - text.len();
                 start..start + text.trim_end().trim_end_matches('\\').len()
-            }));
+            });
+            shown.extend(hidden);
+            hid_name |= goes_on;
             continue;
         }
         // Such as the arguments of a launchd service, one on each line.
         let items = rest.iter().take(MAX_LINES).map_while(|line| item(line));
         let count = items.count();
         if count > 1 {
-            shown.extend(hide_in(&rest[..count], |line| {
-                item(line).unwrap_or(0..line.len())
-            }));
+            let (hidden, goes_on) =
+                hide_in(&rest[..count], |line| item(line).unwrap_or(0..line.len()));
+            shown.extend(hidden);
+            hid_name |= goes_on;
             continue;
         }
         shown.push(hide(first));
     }
-    shown
+    (shown, hid_name)
 }
 
 /// Where the text is in `<string>text</string>`, `"text",` and `- text`.
@@ -190,7 +197,10 @@ fn item(line: &str) -> Option<std::ops::Range<usize>> {
 }
 
 /// Hides secrets in lines that are one command together. `part` is what a line adds to it.
-fn hide_in(lines: &[String], part: impl Fn(&str) -> std::ops::Range<usize>) -> Vec<String> {
+fn hide_in(
+    lines: &[String],
+    part: impl Fn(&str) -> std::ops::Range<usize>,
+) -> (Vec<String>, HidName) {
     let mut command = String::new();
     let mut starts = Vec::new();
     for line in lines {
@@ -199,7 +209,12 @@ fn hide_in(lines: &[String], part: impl Fn(&str) -> std::ops::Range<usize>) -> V
         command.push(' ');
     }
     let secrets = find(&command);
-    lines
+    // On the last line, a name or a quote can be hidden that says something about the lines below.
+    let last = starts.last().copied().unwrap_or(0);
+    let hid_name = secrets
+        .iter()
+        .any(|(from, to)| *to > last || starts.iter().any(|start| from <= start && to > start));
+    let shown = lines
         .iter()
         .zip(starts)
         .map(|(line, start)| {
@@ -214,7 +229,8 @@ fn hide_in(lines: &[String], part: impl Fn(&str) -> std::ops::Range<usize>) -> V
                 .collect();
             hide_ranges(line, &own)
         })
-        .collect()
+        .collect();
+    (shown, hid_name)
 }
 
 pub fn hide(line: &str) -> String {

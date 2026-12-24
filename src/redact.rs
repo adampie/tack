@@ -55,23 +55,31 @@ pub fn redact(file: &str, lines: &[String]) -> Vec<String> {
         // Some editors start a file with a mark that nobody sees.
         .map(|line| line.strip_prefix('\u{feff}').unwrap_or(line).to_owned())
         .collect();
-    let shown = redact_lines(&lines);
-    let without_pieces = pieces::hide_pieces(&lines);
-    if without_pieces == lines {
-        return shown;
+    let (without_commands, hid_name) = commands::hide_all(&lines);
+    let mut shown = redact_lines(&without_commands);
+    // Part of a secret can be next to a sensitive name or hold one, so hiding it first would hide
+    // the name from the other rules. That is why they also read the text in another way then.
+    if hid_name {
+        shown = hide_both(&lines, shown, redact_lines(&lines));
     }
-    // A piece can be next to a sensitive name or hold one, so hiding it first would hide the name
-    // from the other rules. That is why they read the text both with and without the pieces.
-    let shown_without_pieces = redact_lines(&without_pieces);
-    let both = shown.into_iter().zip(shown_without_pieces);
+    let without_pieces = pieces::hide_pieces(&lines);
+    if without_pieces != lines {
+        let (without_both, _) = commands::hide_all(&without_pieces);
+        shown = hide_both(&lines, shown, redact_lines(&without_both));
+    }
+    shown
+}
+
+/// Hides what either of two readings of the same lines hides.
+fn hide_both(lines: &[String], one: Vec<String>, other: Vec<String>) -> Vec<String> {
     lines
         .iter()
-        .zip(both)
-        .map(|(line, (shown, without_pieces))| {
-            if shown == *line || shown == without_pieces {
-                without_pieces
-            } else if without_pieces == *line {
-                shown
+        .zip(one.into_iter().zip(other))
+        .map(|(line, (one, other))| {
+            if one == *line || one == other {
+                other
+            } else if other == *line {
+                one
             } else {
                 hide_line(line)
             }
@@ -80,8 +88,7 @@ pub fn redact(file: &str, lines: &[String]) -> Vec<String> {
 }
 
 fn redact_lines(lines: &[String]) -> Vec<String> {
-    let lines = commands::hide_all(lines);
-    let text = Text::read(&lines);
+    let text = Text::read(lines);
     let mut redactor = Redactor::default();
     lines
         .iter()
@@ -1182,6 +1189,12 @@ mod tests {
             "\"sgvpv\\\nsecrets:\n  a:\n    b: hunter2",
             "-pa2zwozd\\\npassword: hunter2",
             "v\\pEZTKv\\\npassword: hunter2",
+            "mysql -p'''d\\\n[credentials]\nuser = hunter2",
+            "echo = cr>>>>ps>>>\\\n{\"token\": [\n\"hunter2\"\n]}",
+            ";auth\\\nAPI_KEY='hunter2\nhunter2'",
+            "gpg --passphrase-fd 0 <<<\\\npassword: hunter2",
+            "'mysql -pa&k'\u{8}|\n[credentials]\nuser = hunter2",
+            "curl -u a:'''\\\n{\"token\": [\n\"hunter2\"\n]}",
         ] {
             let shown = redact_text("app.conf", text);
             assert!(!shown.contains("hunter2"), "{shown}");
