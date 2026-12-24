@@ -4,9 +4,14 @@ use std::fmt::Write;
 
 use proptest::collection::vec;
 use proptest::prelude::*;
-use proptest::sample::{Index, select};
+#[cfg(test)]
+use proptest::sample::Index;
+use proptest::sample::select;
 
 use super::*;
+
+#[cfg(fuzzing)]
+pub mod fuzzing;
 
 /// A document without a format. Values get their text when they are written: `leak1` under a
 /// sensitive name, and `shown1` anywhere else.
@@ -113,13 +118,17 @@ const FORMATS_WITH_LINES: &[Format] = &[
 /// The formats where a comment starts with `#`.
 const COMMENTED_FORMATS: &[Format] = &[Format::Yaml, Format::Toml, Format::Nix, Format::Blocks];
 
+const AFTER_NAMES: &[&str] = &["", " # note", " &anchor", " !tag"];
+const LONG_QUOTES: &[&str] = &["\"", "'", "\"\"\""];
+const COMMENTS: &[&str] = &["", "", "", "# ", "#", "// ", "; ", "  # ", "-- "];
+
 fn style(
     formats: &'static [Format],
     indents: &'static [&'static str],
 ) -> impl Strategy<Value = Style> {
-    let after_name = select(vec!["", " # note", " &anchor", " !tag"]);
-    let long_quote = select(vec!["\"", "'", "\"\"\""]);
-    let comment = select(vec!["", "", "", "# ", "#", "// ", "; ", "  # ", "-- "]);
+    let after_name = select(AFTER_NAMES);
+    let long_quote = select(LONG_QUOTES);
+    let comment = select(COMMENTS);
     (
         select(formats),
         select(indents),
@@ -681,16 +690,26 @@ fn shown(text: &str) -> String {
     redact("app.conf", &split_lines(text)).join("\n")
 }
 
-/// Both sides of a comparison between systems without any store paths.
+/// Compares two files of systems without any other store paths.
 fn compare_bytes(old: &[u8], new: &[u8]) -> Option<FileChange> {
-    let root = |hash: &str| StorePath::parse(&format!("/nix/store/{}-s", hash.repeat(32))).unwrap();
-    let system = |hash| System {
-        root: root(hash),
-        packages: BTreeSet::new(),
-        user_packages: BTreeSet::new(),
-        closure: BTreeSet::from([root(hash)]),
+    compare_in((&[], &[]), old, new)
+}
+
+fn compare_in(
+    (old_closure, new_closure): (&[StorePath], &[StorePath]),
+    old: &[u8],
+    new: &[u8],
+) -> Option<FileChange> {
+    let system = |hash: &str, closure: &[StorePath]| {
+        let root = StorePath::parse(&format!("/nix/store/{}-s", hash.repeat(32))).unwrap();
+        System {
+            root: root.clone(),
+            packages: BTreeSet::new(),
+            user_packages: BTreeSet::new(),
+            closure: closure.iter().cloned().chain([root]).collect(),
+        }
     };
-    let (old_system, new_system) = (system("0"), system("1"));
+    let (old_system, new_system) = (system("8", old_closure), system("9", new_closure));
     let systems = Systems::new(&old_system, &new_system);
     let file = |bytes: &[u8]| Entry::File {
         bytes: bytes.to_vec(),

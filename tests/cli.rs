@@ -813,3 +813,20 @@ fn a_system_whose_profile_links_to_itself_is_an_error() {
 
     assert!(error.contains("is not a built system"), "{error}");
 }
+
+#[test]
+fn a_script_that_switches_to_a_rebuilt_package_without_a_version_is_shown() {
+    let fixture = Fixture::new();
+    let script = |tool| format!("exec {}/bin/tool\n", fixture.store_path(tool).display());
+    fixture.store_file("start#old", &script("tool-1.0"));
+    fixture.store_file("start#new", &script("tool#new"));
+    let old = fixture.system("old", &[], &["start#old", "tool-1.0", "tool#old"]);
+    let new = fixture.system("new", &[], &["start#new", "tool#new"]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    assert!(
+        shown.contains("+ exec /nix/store/…-tool/bin/tool"),
+        "{shown}"
+    );
+}

@@ -1,0 +1,25 @@
+[package]
+name = "tack-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+similar = { version = "3.3.0", default-features = false, features = ["text"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
+[profile.release]
+debug-assertions = true
+overflow-checks = true
+
+[[bin]]
+name = "fuzz"
+path = "main.rs"
+test = false
+
+# Not part of the workspace of tack itself, because only a fuzzer needs this.
+[workspace]

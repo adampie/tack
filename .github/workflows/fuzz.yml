@@ -4,6 +4,10 @@ on:
   schedule:
     - cron: "17 4 * * 1"
   workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long each guided job runs
+        default: "30"
 
 permissions:
   contents: read
@@ -22,3 +26,25 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/fuzz.sh
+
+  # Many machines at once, so only by hand and never on the schedule.
+  guided:
+    name: Guided ${{ matrix.target }} ${{ matrix.seed }}
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [documents, text, references, systems]
+        seed: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/fuzz-guided.sh "$TARGET" "$((MINUTES * 60))" "$RUN$SEED" "$(nproc)"
+        env:
+          TARGET: ${{ matrix.target }}
+          SEED: ${{ matrix.seed }}
+          RUN: ${{ github.run_number }}
+          MINUTES: ${{ inputs.minutes }}
