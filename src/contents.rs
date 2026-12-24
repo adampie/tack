@@ -18,6 +18,9 @@ pub mod properties;
 #[path = "contents/links.rs"]
 pub mod links;
 
+#[path = "contents/services.rs"]
+pub mod services;
+
 const MAX_FILES: usize = 5000;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const CONTEXT_LINES: usize = 2;
@@ -69,6 +72,7 @@ pub enum Line {
     Hidden(usize),
 }
 
+#[derive(PartialEq, Eq)]
 enum Entry {
     File { bytes: Vec<u8>, executable: bool },
     Link(String),
@@ -96,7 +100,10 @@ pub fn compare(
     new: &[&StorePath],
 ) -> Result<Contents, String> {
     let name = old.first().map_or("", |path| path.name());
-    let (Some(mut old), Some(mut new)) = (read_trees(old)?, read_trees(new)?) else {
+    let (Some(mut old), Some(mut new)) = (
+        read_trees(&systems.old, old)?,
+        read_trees(&systems.new, new)?,
+    ) else {
         return Ok(Contents::Skipped("too large to compare"));
     };
     // Several paths can share a name. Set aside the ones that match, and compare the rest only when
@@ -122,14 +129,18 @@ pub fn compare(
     })
 }
 
-/// Reads whole store paths, or returns `None` when that would be too much.
-fn read_trees(paths: &[&StorePath]) -> Result<Option<Vec<Tree>>, String> {
+/// Reads whole store paths except for the files of services, which have a section of their own. Returns
+/// `None` when that would be too much.
+fn read_trees(side: &Side, paths: &[&StorePath]) -> Result<Option<Vec<Tree>>, String> {
     let mut budget = Budget::new();
     let mut trees = Vec::new();
     for path in paths {
         let mut tree = Tree::new();
         if !read_tree(Path::new(path.path()), "", &mut tree, &mut budget)? {
             return Ok(None);
+        }
+        if let Some(covered) = side.covered.get(path) {
+            tree.retain(|inside, _| !covered.contains(inside));
         }
         trees.push(tree);
     }
@@ -402,6 +413,7 @@ impl<'a> Systems<'a> {
             own,
             other,
             rebuilt: rebuilt.clone(),
+            covered: services::Covered::new(),
         };
         Self {
             old: side(old, new),
@@ -416,6 +428,8 @@ struct Side<'a> {
     other: &'a System,
     /// The names and versions that both systems have, but built differently.
     rebuilt: BTreeSet<&'a str>,
+    /// The files that the plan shows as a part of a service.
+    covered: services::Covered,
 }
 
 impl Side<'_> {
@@ -445,17 +459,20 @@ impl Side<'_> {
     /// Two trees have the same key when they differ in nothing but store paths that are listed as
     /// changes.
     fn tree_key(&self, tree: &Tree) -> BTreeMap<String, EntryKey> {
-        let entry_key = |entry: &Entry| match entry {
+        tree.iter()
+            .map(|(inside, entry)| (inside.clone(), self.entry_key(entry)))
+            .collect()
+    }
+
+    fn entry_key(&self, entry: &Entry) -> EntryKey {
+        match entry {
             Entry::File { bytes, executable } => EntryKey::File {
                 key: self.key_of_bytes(bytes),
                 executable: *executable,
             },
             Entry::Link(target) => EntryKey::Link(self.key(target)),
             Entry::EmptyFolder => EntryKey::EmptyFolder,
-        };
-        tree.iter()
-            .map(|(inside, entry)| (inside.clone(), entry_key(entry)))
-            .collect()
+        }
     }
 
     /// Text for people, without the hashes.

@@ -77,8 +77,10 @@ system itself. A package or folder counts once, however many of its files change
 | --- | --- |
 | Packages | Which were added or removed, and version changes |
 | User packages | The same for packages from Home Manager and `users.users`, for all users together |
+| Services | Which systemd units and launchd jobs were added, removed or turned off, and the lines that changed in them and their scripts |
+| User services | The same for what runs when someone logs in, such as launch agents and Home Manager's services, for all users together |
 | Dependencies | The same for everything else the system needs, such as libraries |
-| Config files and scripts | The lines that changed, including in systemd and launchd services |
+| Config files and scripts | The lines that changed |
 | Rebuilds | Packages that were built again at the same version |
 | Homebrew | Which taps, formulae, casks and Mac App Store apps are added, removed or upgraded, when you compare with the running system |
 
@@ -88,10 +90,9 @@ prints in your terminal during a build, or in what your system prints while `tac
 
 ## Not in the plan yet
 
-- **Services** in a section of their own
 - **The contents of new and removed files**, which are only named today
 - **What changed in the manuals** of NixOS, nix-darwin and Home Manager, which are only counted
-- **What changed inside a package** that was rebuilt at the same version
+- **What changed inside a package** that was rebuilt at the same version, or in a service that comes with a package
 - **Homebrew's own changes to its services and links**
 - **VS Code extensions, Go packages and Cargo crates** that Homebrew installs, which are only mentioned
 - **Which option** in your configuration caused a change

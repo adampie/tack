@@ -27,6 +27,8 @@ struct Contents {
     configs: BTreeMap<&'static str, (u8, u8)>,
     /// Files in the folder of the system itself.
     system_files: BTreeMap<&'static str, u8>,
+    /// Units, with a text and a build, like the config files.
+    units: BTreeMap<&'static str, (u8, u8)>,
 }
 
 fn contents() -> impl Strategy<Value = Contents> {
@@ -40,14 +42,20 @@ fn contents() -> impl Strategy<Value = Contents> {
             0..4,
         ),
         btree_map(select(vec!["activate", "init", "kernel"]), 0..3_u8, 0..4),
+        btree_map(
+            select(vec!["a.service", "a.timer", "b@.service"]),
+            (0..3_u8, 0..2_u8),
+            0..4,
+        ),
     )
         .prop_map(
-            |(packages, user_packages, dependencies, configs, system_files)| Contents {
+            |(packages, user_packages, dependencies, configs, system_files, units)| Contents {
                 packages,
                 user_packages,
                 dependencies,
                 configs,
                 system_files,
+                units,
             },
         )
 }
@@ -73,6 +81,17 @@ impl Contents {
             fixture.user_profile(&profile, &names(packages));
             dependencies.insert(profile);
             dependencies.extend(packages.iter().cloned());
+        }
+        if !self.units.is_empty() {
+            let list = format!("system-units#{id}");
+            fixture.service_list(id, "etc/systemd/system", &list);
+            for (name, (text, build)) in &self.units {
+                let unit =
+                    fixture.unit(name, &format!("{text}-{build}"), &format!("text {text}\n"));
+                fixture.link_to_unit(&list, &unit, name);
+                dependencies.insert(unit);
+            }
+            dependencies.insert(list);
         }
         fixture.system(id, &names(&self.packages), &names(&dependencies))
     }
@@ -172,8 +191,16 @@ fn expected(old: &Contents, new: &Contents) -> BTreeMap<&'static str, Section> {
     // tack does not count the files that stayed the same.
     system_files.hidden = 0;
 
+    let units = |system: &Contents| -> BTreeMap<&str, u8> {
+        let units = system.units.iter();
+        units.map(|(name, (text, _))| (*name, *text)).collect()
+    };
+    let mut services = Section::default();
+    add_files(&mut services, &units(old), &units(new));
+
     BTreeMap::from([
         ("system_files", system_files),
+        ("services", services),
         (
             "packages",
             Section::of_packages(&old.packages, &new.packages),
@@ -197,7 +224,13 @@ fn add_files(section: &mut Section, old: &BTreeMap<&str, u8>, new: &BTreeMap<&st
 
 /// Reads the sections back from what tack printed.
 fn sections(plan: &str) -> BTreeMap<&'static str, Section> {
-    let titles = ["system_files", "packages", "user_packages", "dependencies"];
+    let titles = [
+        "system_files",
+        "packages",
+        "user_packages",
+        "services",
+        "dependencies",
+    ];
     let mut sections: BTreeMap<_, _> = titles.map(|title| (title, Section::default())).into();
     let mut current = "";
     for line in plan.lines() {
