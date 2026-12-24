@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stands in for the real sudo. It writes down the command and runs none of it.
+folder="${0%/*}"
+echo "$*" >> "$folder/sudo.log"
+[ -e "$folder/sudo.fail" ] || exit 0
+case "$*" in
+  *"$(/bin/cat "$folder/sudo.fail")"*) exit 1 ;;
+esac

@@ -1,9 +1,12 @@
 Run `scripts/check.sh` before calling work finished. It runs what CI runs. Project threads skip this
 repo's hooks and deny rules, so nothing else checks their work before CI does.
 
-tack only reads. Neither its code nor a session working on it may switch, activate, roll back or
-garbage-collect a Nix system, because people run it against the machine they are using.
-`scripts/check.sh` rejects code that starts the common commands for this.
+Only `tack apply` may change a system: it shows the plan, asks for a yes, then activates exactly the
+system it compared. Its code stays in `src/apply.rs`, and everything else in tack only reads. tack never
+rolls back or garbage-collects. `scripts/check.sh` rejects the common commands for these elsewhere.
+
+A session working on tack may not switch, activate, roll back or garbage-collect a Nix system, and may
+not run `tack apply`, because people run it against the machine they are using.
 
 If tack cannot finish a comparison, it must fail and say why. It must never print "no changes" or
 leave something out, because people decide whether to switch from what it shows.

@@ -244,3 +244,11 @@ fn a_flake_without_a_system_name_is_an_error() {
 fn running_it_without_a_system_is_an_error() {
     assert!(tack().run_to_end().failure().contains("Usage:"));
 }
+
+#[test]
+fn applying_anything_but_one_system_is_an_error() {
+    for systems in [&[][..], &["./old", "./new"]] {
+        let error = tack().args(&["apply"]).args(systems).run_to_end().failure();
+        assert!(error.contains("apply expects one system"), "{error}");
+    }
+}

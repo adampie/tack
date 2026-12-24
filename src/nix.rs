@@ -14,7 +14,7 @@ pub struct StorePath {
 }
 
 impl StorePath {
-    fn parse(path: &str) -> Result<Self, String> {
+    pub fn parse(path: &str) -> Result<Self, String> {
         let invalid = || format!("{path:?} is not a Nix store path");
         let (_, base) = path.rsplit_once('/').ok_or_else(invalid)?;
         let (hash, full_name) = base.split_once('-').ok_or_else(invalid)?;

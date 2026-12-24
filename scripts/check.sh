@@ -12,14 +12,23 @@ check() {
   "$@" || failed+=("$name")
 }
 
-read_only() {
-  local pattern='Command::new\("([^"]*/)?(nixos-rebuild|darwin-rebuild|home-manager|nix-collect-garbage|nix-env)"|switch-to-configuration'
-  grep -rnE "$pattern" src
+# Prints what matches, and fails if anything does or if grep itself fails.
+absent() {
+  local message=$1
+  shift
+  grep -rnE "$@" src
   case $? in
-    0) echo "tack must never change a system (see CLAUDE.md)."; return 1 ;;
+    0) echo "$message (see CLAUDE.md)."; return 1 ;;
     1) return 0 ;;
     *) return 1 ;;
   esac
+}
+
+read_only() {
+  local switch='"([^"]*/)?(sudo|nixos-rebuild|darwin-rebuild|home-manager|nix-env|activate)"|switch-to-configuration'
+  local never='nix-collect-garbage|--delete-generations|--rollback|--switch-generation|"(gc|wipe-history)"'
+  absent "Only src/apply.rs may change a system" --exclude=apply.rs "$switch" &&
+    absent "tack must never roll back or garbage-collect a system" -e "$never"
 }
 
 workflows() {

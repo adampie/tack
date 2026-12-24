@@ -161,6 +161,11 @@ pub fn tack() -> Tack {
 }
 
 impl Tack {
+    pub fn args(&mut self, args: &[&str]) -> &mut Self {
+        self.0.args(args);
+        self
+    }
+
     pub fn run_to_end(&mut self) -> Outcome {
         let output = self.0.output().unwrap();
         Outcome {
