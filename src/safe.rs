@@ -362,6 +362,10 @@ mod tests {
             assert_eq!(package(name), format!("{name:?}"));
         }
         assert_eq!(version("secrets", "1.0"), "\"1.0\"");
+        assert_eq!(
+            version("perl5.40.0-Function-Parameters", "2.002004"),
+            "\"2.002004\""
+        );
         assert_eq!(version("a", REVISION), format!("{REVISION:?}"));
         for name in [
             "etc/ssh/ssh_known_hosts",
