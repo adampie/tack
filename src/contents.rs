@@ -93,17 +93,22 @@ pub fn compare(
     let (Some(mut old), Some(mut new)) = (read_trees(old)?, read_trees(new)?) else {
         return Ok(Contents::Skipped("too large to compare"));
     };
-    let changes =
-        |old: &Tree, new: &Tree| compare_trees(name, (&systems.old, old), (&systems.new, new));
     // Several paths can share a name. Set aside the ones that match, and compare the rest only when
-    // it is clear which belong together.
+    // it is clear which belong together. Hundreds can share one, so this must not diff every pair.
+    let mut new_keys: Vec<_> = new.iter().map(|tree| systems.new.tree_key(tree)).collect();
     old.retain(|old| {
-        let twin = new.iter().position(|new| changes(old, new).is_empty());
-        twin.map(|at| new.swap_remove(at)).is_none()
+        let old_key = systems.old.tree_key(old);
+        let twin = new_keys.iter().position(|new_key| *new_key == old_key);
+        twin.map(|at| (new.swap_remove(at), new_keys.swap_remove(at)))
+            .is_none()
     });
     Ok(match (old.as_slice(), new.as_slice()) {
         ([], []) => Contents::Same,
-        ([old], [new]) => Contents::Changed(changes(old, new)),
+        ([old], [new]) => Contents::Changed(compare_trees(
+            name,
+            (&systems.old, old),
+            (&systems.new, new),
+        )),
         _ => Contents::Skipped("several share this name, contents not compared"),
     })
 }
@@ -241,11 +246,7 @@ fn compare_entries(
                     .filter(|text| !text.contains('\0'))
             };
             let (Some(old), Some(new)) = (text(old), text(new)) else {
-                // One character per byte, so nothing is lost by treating it as text.
-                let text = |bytes: &[u8]| -> String {
-                    bytes.iter().map(|byte| char::from(*byte)).collect()
-                };
-                return if old_side.key(&text(old)) != new_side.key(&text(new)) {
+                return if old_side.key_of_bytes(old) != new_side.key_of_bytes(new) {
                     Some(FileChange::Other("binary contents changed"))
                 } else {
                     mode.map(|mode| FileChange::Text(Vec::new(), Some(mode)))
@@ -354,6 +355,14 @@ fn split_json(line: &str) -> Vec<String> {
     lines
 }
 
+/// What a file, link or empty folder is compared by.
+#[derive(PartialEq, Eq)]
+enum EntryKey {
+    File { key: String, executable: bool },
+    Link(String),
+    EmptyFolder,
+}
+
 /// The two systems whose files are compared.
 pub struct Systems<'a> {
     old: Side<'a>,
@@ -405,6 +414,28 @@ impl Side<'_> {
                 format!("/nix/store/…-{}", path.name_and_output())
             }
         })
+    }
+
+    fn key_of_bytes(&self, bytes: &[u8]) -> String {
+        // One character per byte, so nothing is lost by treating it as text.
+        let text: String = bytes.iter().map(|byte| char::from(*byte)).collect();
+        self.key(&text)
+    }
+
+    /// Two trees have the same key when they differ in nothing but store paths that are listed as
+    /// changes.
+    fn tree_key(&self, tree: &Tree) -> BTreeMap<String, EntryKey> {
+        let entry_key = |entry: &Entry| match entry {
+            Entry::File { bytes, executable } => EntryKey::File {
+                key: self.key_of_bytes(bytes),
+                executable: *executable,
+            },
+            Entry::Link(target) => EntryKey::Link(self.key(target)),
+            Entry::EmptyFolder => EntryKey::EmptyFolder,
+        };
+        tree.iter()
+            .map(|(inside, entry)| (inside.clone(), entry_key(entry)))
+            .collect()
     }
 
     /// Text for people, without the hashes.

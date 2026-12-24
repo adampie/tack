@@ -9,6 +9,11 @@ rejects the common commands for these elsewhere.
 A session working on tack may not switch, activate, roll back or garbage-collect a Nix system, and may
 not run `tack apply`, because people run it against the machine they are using.
 
+`scripts/compare-public-config.sh` runs strangers' Nix code, so run it only on GitHub (the "Public
+configs" workflow) or on a throwaway machine with nothing of Adam's on it. Its logs are public there:
+never print a plan or copy anything from someone's config into this repo. When it finds a bug, add a
+made-up test for it.
+
 If tack cannot finish a comparison, it must fail and say why. It must never print "no changes" or
 leave something out, because people decide whether to switch from what it shows.
 
