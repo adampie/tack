@@ -172,6 +172,35 @@ pub fn build(installable: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// The names in one of a flake's outputs, or none if the flake does not have that output.
+pub fn attribute_names(flake: &str, output_name: &str) -> Result<Vec<String>, String> {
+    let names = format!(
+        r#"flake: builtins.concatStringsSep "\n" (builtins.attrNames (flake.{output_name} or {{ }}))"#
+    );
+    let output = Command::new("nix")
+        .args([
+            "eval",
+            "--extra-experimental-features",
+            "nix-command flakes",
+        ])
+        .args(["--raw", "--no-update-lock-file"])
+        // The dot after the # stands for all of the flake's outputs.
+        .arg(format!("{flake}#."))
+        .args(["--apply", &names])
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|error| format!("cannot run nix: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cannot read the flake in this folder ({})",
+            output.status
+        ));
+    }
+    let stdout =
+        String::from_utf8(output.stdout).map_err(|_| "nix eval did not print UTF-8".to_owned())?;
+    Ok(stdout.lines().map(str::to_owned).collect())
+}
+
 /// Updates every input in the `flake.lock` of the flake in the current folder. It builds nothing.
 pub fn update_lock_file() -> Result<(), String> {
     let status = Command::new("nix")

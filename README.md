@@ -7,10 +7,10 @@ system you are running with the one in your flake, and shows the result like an 
 
 ## Try it
 
-From the folder with your flake, using your own host name:
+From the folder with your flake:
 
 ```sh
-nix run github:adampie/tack -- .#my-host
+nix run github:adampie/tack -- plan
 ```
 
 This builds the new system and shows the plan. It does not switch to it.
@@ -38,13 +38,16 @@ tack runs on Apple silicon Macs, and on Linux with an x86-64 or ARM processor.
 | Command | What it does |
 | --- | --- |
 | `tack update` | Updates every input in this folder's `flake.lock` |
-| `tack .#my-host` | Compares the running system with your flake |
-| `tack apply .#my-host` | Shows the same plan, then asks before switching to it |
-| `tack ./result` | Compares the running system with one you have already built |
-| `tack ./old ./new` | Compares any two systems |
+| `tack plan` | Compares the running system with the one in this folder's flake |
+| `tack apply` | Shows the same plan, then asks before switching to it |
+| `tack plan .#my-host` | Compares with the system you name. `tack apply .#my-host` works too |
+| `tack plan ./result` | Compares the running system with one you have already built |
+| `tack plan ./old ./new` | Compares any two systems |
 
-A typical update is `tack update`, then `tack .#my-host` to see what it brings, then
-`tack apply .#my-host`.
+A typical update is `tack update`, then `tack plan` to see what it brings, then `tack apply`.
+
+If you don't name a system, tack looks for one with your machine's host name, as `nixos-rebuild` and
+`darwin-rebuild` do.
 
 `tack apply` is the only command that changes your running system. It switches only if you type
 `yes`, and may ask for your password.
@@ -63,7 +66,8 @@ Two things to know about flakes:
 ## Reading a plan
 
 `+` is added, `-` is removed and `~` is changed. Anything that stayed the same is counted, not listed. So
-are files where only the paths of packages changed.
+are files where only the paths of packages changed. The last line counts the changes, including the
+system itself. A package or folder counts once, however many of its files changed.
 
 | In the plan | What you see |
 | --- | --- |

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Stands in for the real nix. It allows only an update of every input, and a build that leaves no link
+# Stands in for the real nix. It allows only an update of every input, a list of
+# the systems in a flake, and a build that leaves no link
 # behind and does not touch flake.lock, so any other command fails the test that runs it.
 answers="${0%/*}/../answers"
 if [ "$*" = "flake update --extra-experimental-features nix-command flakes" ]; then
@@ -10,6 +11,15 @@ if [ "$*" = "flake update --extra-experimental-features nix-command flakes" ]; t
   echo "updated" >flake.lock
   exit 0
 fi
+case "$*" in
+  "eval --extra-experimental-features nix-command flakes --raw --no-update-lock-file .#. --apply flake: "*)
+    if [ ! -e "$answers/systems" ]; then
+      echo "error: the flake is broken" >&2
+      exit 1
+    fi
+    exec /bin/cat "$answers/systems"
+    ;;
+esac
 expected="build --extra-experimental-features nix-command flakes --no-link --print-out-paths --no-update-lock-file $(/bin/cat "$answers/installable")"
 if [ "$*" != "$expected" ]; then
   echo "unexpected call: nix $*" >&2

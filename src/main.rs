@@ -15,12 +15,14 @@ use diff::Diff;
 use nix::System;
 
 const USAGE: &str = "\
-Usage: tack <new>         compare the running system with another
-       tack <old> <new>   compare two systems
-       tack apply <new>   compare the running system with another, then ask to switch to it
-       tack update        update every input in this folder's flake.lock
+Usage: tack plan [<new>]       compare the running system with another
+       tack plan <old> <new>   compare two systems
+       tack apply [<new>]      compare the running system with another, then ask to switch to it
+       tack update             update every input in this folder's flake.lock
 
-A system is a built one, such as ./result, or one in a flake, such as .#my-host.
+A system is a built one, such as ./result, or one in a flake, such as .#my-host. Without one, tack
+uses the system for this machine's host name in this folder's flake. You can leave out the word plan
+when you name a system.
 tack builds a flake's system to compare it. Only tack apply changes the running system, and only
 after you answer yes.";
 
@@ -29,8 +31,12 @@ fn main() -> ExitCode {
     let output = match args.first().and_then(|arg| arg.to_str()) {
         Some("--version") => Ok(format!("tack {}\n", env!("CARGO_PKG_VERSION"))),
         Some("--help") => Ok(format!("{USAGE}\n")),
+        Some("plan") => plan(&args[1..]),
         Some("apply") => apply(&args[1..]).map(|()| String::new()),
         Some("update") => update(&args[1..]),
+        Some(word) if target::is_unknown_word(word) => Err(format!(
+            "{word:?} is not a tack command, and there is no file or folder with that name\n{USAGE}"
+        )),
         _ => compare(&args).map(|(_, _, plan)| plan),
     };
     let written = output.and_then(|text| {
@@ -44,6 +50,19 @@ fn main() -> ExitCode {
             eprintln!("tack: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn plan(args: &[OsString]) -> Result<String, String> {
+    compare(&or_this_machine(args)?).map(|(_, _, plan)| plan)
+}
+
+/// The systems the user named, or else this machine's in the flake in this folder.
+fn or_this_machine(args: &[OsString]) -> Result<Vec<OsString>, String> {
+    if args.is_empty() {
+        Ok(vec![target::this_machine()?.into()])
+    } else {
+        Ok(args.to_vec())
     }
 }
 
@@ -66,10 +85,10 @@ fn update(args: &[OsString]) -> Result<String, String> {
 }
 
 fn apply(args: &[OsString]) -> Result<(), String> {
-    if args.len() != 1 {
-        return Err(format!("apply expects one system\n{USAGE}"));
+    if args.len() > 1 {
+        return Err(format!("apply expects one system at most\n{USAGE}"));
     }
-    let (old, new, plan) = compare(args)?;
+    let (old, new, plan) = compare(&or_this_machine(args)?)?;
     Machine::this().apply(
         &old,
         &new,
