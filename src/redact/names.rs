@@ -50,6 +50,10 @@ const WORDS: &[&str] = &[
     "recovery_code",
     "recovery-code",
     "recoverycode",
+    "recovery_phrase",
+    "recovery-phrase",
+    "backup_code",
+    "backup-code",
     "rocommunity",
     "rwcommunity",
     "tls-crypt",
@@ -135,8 +139,8 @@ const OTHER_PASS: &[&str] = &[
 /// What can come after the part that says what a name holds, as in `client-key-data`, `seed_phrase`
 /// and `DB_PASS_RO`.
 const PARTS_AFTER: &[&str] = &[
-    "data", "base", "hash", "hex", "b64", "base64", "phrase", "code", "ro", "rw", "value",
-    "string", "text", "plain", "prod", "dev", "staging", "test",
+    "data", "base", "hash", "hex", "b64", "base64", "phrase", "code", "material", "old", "new",
+    "ro", "rw", "value", "string", "text", "plain", "prod", "dev", "staging", "test",
 ];
 
 /// What comes before `_pass` in nginx, where it names a server.
@@ -406,7 +410,7 @@ fn kind_of(name: &str) -> Option<(Kind, bool)> {
     // `key_hex` says more than `key`, but `key_data` can be about a keyboard.
     let says_more = matches!(
         parts.last().map(String::as_str),
-        Some("hash" | "hex" | "b64" | "base64" | "phrase" | "ro" | "rw")
+        Some("hash" | "hex" | "b64" | "base64" | "phrase" | "material" | "ro" | "rw")
     ) && parts.len() > 1;
     let mut parts = parts.as_slice();
     // Such as `wep_key0`, `client-key-data` and `otp_key_base`.
@@ -430,8 +434,10 @@ fn kind_of(name: &str) -> Option<(Kind, bool)> {
         "seed" if previous == Some("random") => None,
         "sig" | "signature" => Some((Kind::Single, true)),
         "pat" | "salt" | "seed" => Some((Kind::Single, before.is_empty() && !says_more)),
-        "appkey" | "joinkey" | "awskey" | "licensekey" | "clientkey" | "cryptkey" | "jwtkey"
-        | "sslkey" => Some((Kind::Single, false)),
+        "aeskey" | "hmackey" | "nkey" | "rndckey" | "pincode" | "appkey" | "joinkey" | "awskey"
+        | "licensekey" | "clientkey" | "cryptkey" | "jwtkey" | "sslkey" => {
+            Some((Kind::Single, false))
+        }
         _ if OTHER_PASS.contains(&last) => None,
         _ if ["pass", "pw", "pwd"].iter().any(|end| last.ends_with(end)) => {
             Some((Kind::Secret, false))

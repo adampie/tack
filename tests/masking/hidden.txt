@@ -495,6 +495,13 @@ ssh_key: @S@
  ],
  "name":"DB_PASSWORD"
 }
+==== a.yaml
+- value: >-
+    a
+
+    @S@
+  type: x
+  name: DB_PASSWORD
 ==== a.json
 {
   "secret-2":
@@ -538,6 +545,32 @@ password: "} @S@
 ==== a.toml
 password = """] @S@
 @S@"""
+==== a.sql
+INSERT INTO users (name, password) VALUES ('me', '@S@');
+==== a.yaml
+- value: |
+    a
+
+    @S@
+  name: DB_PASSWORD
+==== a.conf
+recovery_phrase: @S@
+==== a.conf
+backup_codes: ["@S@"]
+==== a.conf
+nkey: @S@
+==== a.conf
+aeskey = @S@
+==== a.conf
+hmackey = @S@
+==== a.conf
+rndckey: @S@
+==== a.conf
+keyMaterial: @S@
+==== a.conf
+pass_old = @S@
+==== a.conf
+PINCODE=@S@
 ==== bin/run
 mytool --token @S@ --verbose
 ==== bin/run
@@ -1781,6 +1814,8 @@ echo hi 2>&1; echo "@S@" > /run/secrets/a
 echo > /run/secrets/a @S@
 ==== bin/run
 echo @S@ >> /run/secrets/a
+==== bin/run
+echo @S@ >| /run/secrets/a
 ==== bin/run
 echo @S@ &> /run/secrets/a
 ==== bin/run

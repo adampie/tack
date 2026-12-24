@@ -138,7 +138,10 @@ pub fn hide_all(lines: &[String]) -> Vec<String> {
         if count > 1 {
             let command = &rest[..count.min(rest.len())];
             shown.extend(hide_in(command, |line| {
-                0..line.trim_end().trim_end_matches('\\').len()
+                // A command that is commented out has the sign on every line.
+                let text = line.trim_start_matches([' ', '\t', '#']);
+                let start = line.len() - text.len();
+                start..start + text.trim_end().trim_end_matches('\\').len()
             }));
             continue;
         }
@@ -164,15 +167,20 @@ fn item(line: &str) -> Option<std::ops::Range<usize>> {
         ("<string>", "</string>"),
         ("\"", "\","),
         ("\"", "\""),
+        ("'", "',"),
+        ("'", "'"),
         ("- \"", "\""),
         ("- ", ""),
+        // Such as the lines of `command=(…)` in a shell script.
+        ("", ""),
     ] {
         let inside = text
             .strip_prefix(open)
             .and_then(|text| text.strip_suffix(close));
         if let Some(inside) = inside
             && !inside.is_empty()
-            && !inside.contains(['"', '<'])
+            && (!open.is_empty() || !inside.contains([' ', '\t', '=', '(', ')', '{', '}']))
+            && !inside.contains(['"', '\'', '<'])
         {
             let start = start + open.len();
             return Some(start..start + inside.len());
@@ -234,6 +242,8 @@ fn find(line: &str) -> Vec<(usize, usize)> {
             .replace("</string>", "         ")
     });
     let line = without_tags.as_deref().unwrap_or(line);
+    let without_escapes = line.contains("&gt;").then(|| line.replace("&gt;", ">   "));
+    let line = without_escapes.as_deref().unwrap_or(line);
     find_in(line, 0, line.len(), 0, &mut secrets);
     find_written(line, &mut secrets);
     secrets.sort_unstable();
@@ -340,7 +350,7 @@ fn words(line: &str, from: usize, to: usize) -> Vec<Word> {
 /// The name of a command without its folder and what Nix puts around it.
 fn command_name(word: &str) -> String {
     let name = word.rsplit(['/', '=']).next().unwrap_or(word);
-    let name = name.trim_start_matches(['$', '{', '.', '@']);
+    let name = name.trim_start_matches(['$', '{', '.', '@', '#', '!']);
     let name = name.trim_end_matches('}');
     name.strip_suffix("-wrapped")
         .unwrap_or(name)
@@ -519,11 +529,12 @@ fn find_echoed(line: &str, words: Vec<&Word>, secrets: &mut Vec<(usize, usize)>)
             continue;
         };
         let text = |word: &Word| &line[word.start..word.end];
+        let is_writer = |word: &Word| WRITERS.contains(&command_name(text(word)).as_str());
         let stages: Vec<&[&Word]> = command.split(|word| word.kind == WordKind::Pipe).collect();
         let writes = stages.iter().position(|stage| {
             stage
                 .iter()
-                .any(|word| word.kind == WordKind::Word && WRITERS.contains(&text(word)))
+                .any(|word| word.kind == WordKind::Word && is_writer(word))
         });
         let Some(stage) = writes else {
             continue;
@@ -536,7 +547,7 @@ fn find_echoed(line: &str, words: Vec<&Word>, secrets: &mut Vec<(usize, usize)>)
         };
         let to_file = command.windows(2).any(|pair| {
             pair[0].kind == WordKind::Redirect
-                && line[pair[0].start..].starts_with('>')
+                && line[pair[0].start..].starts_with(['>', '|'])
                 && is_file(pair[1])
         }) || stages[stage + 1..].iter().any(|stage| {
             // The first word can also be what runs the command as another user.
@@ -546,15 +557,14 @@ fn find_echoed(line: &str, words: Vec<&Word>, secrets: &mut Vec<(usize, usize)>)
                 .any(|word| ["tee", "dd", "sponge", "install"].contains(&text(word)));
             writes && stage.iter().any(|word| is_file(word))
         });
-        let to_reader =
-            stages.len() > stage + 1 && READERS.iter().any(|reader| whole.contains(reader));
+        let to_reader = stages.len() > stage + 1 && is_read(whole);
         if !to_file && !to_reader {
             continue;
         }
-        let mut words = stages[stage]
-            .iter()
-            .skip_while(|word| !WRITERS.contains(&text(word)));
-        let is_cat = words.next().is_some_and(|word| text(word) == "cat");
+        let mut words = stages[stage].iter().skip_while(|word| !is_writer(word));
+        let is_cat = words
+            .next()
+            .is_some_and(|word| command_name(text(word)) == "cat");
         let mut signs = 0;
         for word in words {
             if word.kind == WordKind::Redirect {
@@ -638,5 +648,7 @@ fn find_written(line: &str, secrets: &mut Vec<(usize, usize)>) {
 
 /// Whether a command reads a secret from what it is given.
 pub fn is_read(line: &str) -> bool {
+    let line: Vec<&str> = line.split_whitespace().collect();
+    let line = line.join(" ");
     READERS.iter().any(|reader| line.contains(reader))
 }
