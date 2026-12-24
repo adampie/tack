@@ -277,6 +277,11 @@ fn hide_random(before: &str, word: &str) -> String {
     shown.join("/")
 }
 
+/// Whether a text looks random and is not a checksum, for a text that was put together from pieces.
+pub fn is_generated(text: &str) -> bool {
+    looks_random(text) && !is_public("", text)
+}
+
 /// Such as `3f1b6c1e-52a7-4b8e-9c0d-1d2e3f4a5b6c`.
 fn is_uuid(word: &str) -> bool {
     word.len() == 36
@@ -380,7 +385,7 @@ fn oddness(run: &str) -> (usize, usize) {
 }
 
 /// The same for every run in a text together.
-fn oddness_of_all(text: &str) -> (usize, usize) {
+pub fn oddness_of_all(text: &str) -> (usize, usize) {
     text.split(|c: char| !c.is_ascii_alphanumeric())
         .map(oddness)
         .fold((0, 0), |sum, next| (sum.0 + next.0, sum.1 + next.1))
