@@ -41,6 +41,25 @@ impl StorePath {
         &self.name
     }
 
+    /// The name and version, without the store folder and hash.
+    pub fn full_name(&self) -> &str {
+        let base = self.path.rsplit('/').next().unwrap_or_default();
+        &base[HASH_LENGTH + 1..]
+    }
+
+    /// The name with the output but without the version, such as `glibc-bin`.
+    pub fn name_and_output(&self) -> String {
+        let output = self
+            .version()
+            .and_then(|version| version.rsplit_once('-'))
+            .map(|(_, output)| output)
+            .filter(|output| output.bytes().all(|byte| byte.is_ascii_alphabetic()));
+        match output {
+            Some(output) => format!("{}-{output}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
     pub fn version(&self) -> Option<&str> {
         self.version.as_deref()
     }
@@ -131,6 +150,26 @@ pub fn build(installable: &str) -> Result<PathBuf, String> {
             "nix build gave {} paths for {installable} instead of one",
             paths.len()
         )),
+    }
+}
+
+impl System {
+    /// The store folder with a slash at the end, such as `/nix/store/`.
+    pub fn store(&self) -> &str {
+        let path = self.root.path();
+        &path[..path.rfind('/').map_or(0, |slash| slash + 1)]
+    }
+
+    /// The store path of this system that `text` starts with. Text can go on after a path with
+    /// characters that are also allowed in names, so the longest path that exists wins.
+    pub fn path_at_start(&self, text: &str) -> Option<StorePath> {
+        let base = text.strip_prefix(self.store())?;
+        let is_name = |c: char| c.is_ascii_alphanumeric() || "+-._?=".contains(c);
+        let longest = base.find(|c| !is_name(c)).unwrap_or(base.len());
+        (HASH_LENGTH + 2..=longest)
+            .rev()
+            .filter_map(|length| StorePath::parse(&text[..self.store().len() + length]).ok())
+            .find(|path| self.closure.contains(path))
     }
 }
 

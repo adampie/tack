@@ -1,6 +1,8 @@
 mod apply;
+mod contents;
 mod diff;
 mod nix;
+mod redact;
 mod render;
 mod target;
 
@@ -47,7 +49,7 @@ fn compare(args: &[OsString]) -> Result<(System, System, String), String> {
     let (old, new) = target::parse_args(args, USAGE)?;
     let old = old.read()?;
     let new = new.read()?;
-    let plan = render::render(&Diff::between(&old, &new));
+    let plan = render::render(&Diff::between(&old, &new)?);
     Ok((old, new, plan))
 }
 

@@ -1,11 +1,75 @@
+use std::collections::BTreeMap;
+use std::env;
+use std::io::{self, IsTerminal};
+
+use crate::contents::{Contents, FileChange, Line, Mode};
 use crate::diff::{Change, Diff, Section, Versions};
 
-/// Lays the diff out like an OpenTofu plan.
+/// Lays the diff out like an OpenTofu plan, with colours when someone is looking at it.
 pub fn render(diff: &Diff) -> String {
-    let Some((old, new)) = &diff.system else {
+    render_with(&Paint::for_stdout(), diff)
+}
+
+/// Uses OpenTofu's colours: green for added, red for removed and yellow for changed.
+struct Paint(bool);
+
+impl Paint {
+    fn for_stdout() -> Self {
+        let is_set =
+            |name| env::var_os(name).is_some_and(|value| !value.is_empty() && value != "0");
+        Self(!is_set("NO_COLOR") && (is_set("CLICOLOR_FORCE") || io::stdout().is_terminal()))
+    }
+
+    fn symbol(&self, symbol: char) -> String {
+        let colour = match symbol {
+            '+' => "32",
+            '-' => "31",
+            _ => "33",
+        };
+        self.with(colour, &symbol.to_string())
+    }
+
+    fn dim(&self, text: &str) -> String {
+        self.with("90", text)
+    }
+
+    fn bold(&self, text: &str) -> String {
+        self.with("1", text)
+    }
+
+    fn with(&self, code: &str, text: &str) -> String {
+        if self.0 {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_owned()
+        }
+    }
+}
+
+fn render_with(paint: &Paint, diff: &Diff) -> String {
+    let Some(system) = &diff.system else {
         return "No changes. Both are the same system.\n".to_owned();
     };
-    let mut lines = vec![format!("  ~ system = {old:?} -> {new:?}"), String::new()];
+    let mut lines = vec![format!(
+        "  {} system = {:?} -> {:?}",
+        paint.symbol('~'),
+        system.old,
+        system.new
+    )];
+    match &system.contents {
+        Contents::Same => {}
+        Contents::Skipped(why) => lines.push(format!(
+            "    {}",
+            paint.dim(&format!("# system_files: {why}"))
+        )),
+        Contents::Changed(files) => {
+            lines.push(String::new());
+            lines.push(format!("  {} system_files = {{", paint.symbol('~')));
+            render_files(paint, files, 6, &mut lines);
+            lines.push("    }".to_owned());
+        }
+    }
+    lines.push(String::new());
     let mut totals = Totals {
         change: 1,
         ..Totals::default()
@@ -14,13 +78,16 @@ pub fn render(diff: &Diff) -> String {
         ("packages", &diff.packages),
         ("dependencies", &diff.dependencies),
     ] {
-        render_section(title, section, &mut lines);
+        render_section(paint, title, section, &mut lines);
         lines.push(String::new());
         totals.count(section);
     }
     lines.push(format!(
-        "Plan: {} to add, {} to change, {} to remove.",
-        totals.add, totals.change, totals.remove
+        "{} {} to add, {} to change, {} to remove.",
+        paint.bold("Plan:"),
+        totals.add,
+        totals.change,
+        totals.remove
     ));
     lines.join("\n") + "\n"
 }
@@ -38,34 +105,176 @@ impl Totals {
             match change {
                 Change::Added(_) => self.add += 1,
                 Change::Removed(_) => self.remove += 1,
-                Change::Updated(..) | Change::Rebuilt(_) => self.change += 1,
+                Change::Updated(..) | Change::Rebuilt(..) => self.change += 1,
             }
         }
     }
 }
 
-fn render_section(title: &str, section: &Section, lines: &mut Vec<String>) {
-    let unchanged = section.unchanged;
+fn render_section(paint: &Paint, title: &str, section: &Section, lines: &mut Vec<String>) {
+    let mut hidden = Vec::new();
+    if section.unchanged > 0 {
+        hidden.push(count(section.unchanged, "unchanged element"));
+    }
+    if section.same_contents > 0 {
+        hidden.push(count(
+            section.same_contents,
+            "element with only store paths changed",
+        ));
+    }
+    let hidden = hidden.join(" and ");
     if section.changes.is_empty() {
-        lines.push(format!("    # {title} ({unchanged} unchanged hidden)"));
+        let hidden = if hidden.is_empty() { "none" } else { &hidden };
+        lines.push(format!(
+            "    {}",
+            paint.dim(&format!("# {title} ({hidden} hidden)"))
+        ));
         return;
     }
     let width = section.changes.keys().map(String::len).max().unwrap_or(0) + 2;
-    lines.push(format!("  ~ {title} = {{"));
+    lines.push(format!("  {} {title} = {{", paint.symbol('~')));
     for (name, change) in &section.changes {
+        let key = format!("{name:?}");
         let (symbol, value) = match change {
             Change::Added(new) => ('+', show(new)),
             Change::Removed(old) => ('-', format!("{} -> null", show(old))),
             Change::Updated(old, new) => ('~', format!("{} -> {}", show(old), show(new))),
-            Change::Rebuilt(versions) => ('~', format!("{} # rebuilt", show(versions))),
+            Change::Rebuilt(versions, contents) => match contents {
+                Some(Contents::Changed(files)) => {
+                    render_contents(
+                        paint,
+                        &format!("      {} {key:<width$} = ", paint.symbol('~')),
+                        files,
+                        lines,
+                    );
+                    continue;
+                }
+                Some(Contents::Skipped(why)) => (
+                    '~',
+                    format!(
+                        "{} {}",
+                        show(versions),
+                        paint.dim(&format!("# rebuilt, {why}"))
+                    ),
+                ),
+                Some(Contents::Same) | None => (
+                    '~',
+                    format!("{} {}", show(versions), paint.dim("# rebuilt")),
+                ),
+            },
         };
-        let key = format!("{name:?}");
-        lines.push(format!("      {symbol} {key:<width$} = {value}"));
+        lines.push(format!(
+            "      {} {key:<width$} = {value}",
+            paint.symbol(symbol)
+        ));
     }
-    if unchanged > 0 {
-        lines.push(format!("        # ({unchanged} unchanged hidden)"));
+    if !hidden.is_empty() {
+        lines.push(format!(
+            "        {}",
+            paint.dim(&format!("# ({hidden} hidden)"))
+        ));
     }
     lines.push("    }".to_owned());
+}
+
+fn count(number: usize, what: &str) -> String {
+    match number {
+        1 => format!("1 {what}"),
+        _ => format!("{number} {}", what.replacen("element", "elements", 1)),
+    }
+}
+
+fn render_contents(
+    paint: &Paint,
+    start: &str,
+    files: &BTreeMap<String, FileChange>,
+    lines: &mut Vec<String>,
+) {
+    match files.get("") {
+        Some(change) => render_file(paint, start, change, 6, lines),
+        None => {
+            lines.push(format!("{start}{{"));
+            render_files(paint, files, 10, lines);
+            lines.push("        }".to_owned());
+        }
+    }
+}
+
+fn render_files(
+    paint: &Paint,
+    files: &BTreeMap<String, FileChange>,
+    indent: usize,
+    lines: &mut Vec<String>,
+) {
+    for (name, change) in files {
+        let symbol = match change {
+            FileChange::Added => '+',
+            FileChange::Removed => '-',
+            _ => '~',
+        };
+        let start = format!("{:indent$}{} {name:?} = ", "", paint.symbol(symbol));
+        render_file(paint, &start, change, indent, lines);
+    }
+}
+
+fn render_file(
+    paint: &Paint,
+    start: &str,
+    change: &FileChange,
+    indent: usize,
+    lines: &mut Vec<String>,
+) {
+    let (text, mode) = match change {
+        FileChange::Added => return lines.push(format!("{start}(new file)")),
+        FileChange::Removed => return lines.push(format!("{start}(file) -> null")),
+        FileChange::Link(old, new) => return lines.push(format!("{start}{old:?} -> {new:?}")),
+        FileChange::Other(what) => return lines.push(format!("{start}({what})")),
+        FileChange::Text(text, mode) => (text, mode),
+    };
+    let mode = match mode {
+        Some(Mode::Executable) => "(now executable)",
+        Some(Mode::NotExecutable) => "(no longer executable)",
+        None => "",
+    };
+    if text.is_empty() {
+        return lines.push(format!("{start}{mode}"));
+    }
+    let note = if mode.is_empty() {
+        String::new()
+    } else {
+        format!(" # {mode}")
+    };
+    lines.push(format!("{start}<<-EOT{note}"));
+    let pad = " ".repeat(indent + 4);
+    for line in text {
+        let line = match line {
+            Line::Kept(line) => format!("{pad}  {}", printable(line)),
+            Line::Removed(line) => format!("{pad}{} {}", paint.symbol('-'), printable(line)),
+            Line::Added(line) => format!("{pad}{} {}", paint.symbol('+'), printable(line)),
+            Line::Hidden(number) => {
+                let plural = if *number == 1 { "" } else { "s" };
+                {
+                    let note = format!("# ({number} unchanged line{plural} hidden)");
+                    format!("{pad}  {}", paint.dim(&note))
+                }
+            }
+        };
+        lines.push(line.trim_end().to_owned());
+    }
+    lines.push(format!("{:indent$}  EOT", ""));
+}
+
+/// Escapes control characters, so a file cannot send commands to the terminal and hide a change.
+fn printable(line: &str) -> String {
+    line.chars()
+        .flat_map(|c| {
+            let escaped = c.is_control() && c != '\t';
+            let plain = (!escaped).then_some(c);
+            plain
+                .into_iter()
+                .chain(escaped.then(|| c.escape_default()).into_iter().flatten())
+        })
+        .collect()
 }
 
 fn show(versions: &Versions) -> String {

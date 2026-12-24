@@ -1,0 +1,420 @@
+//! Compares what is inside generated files, such as configs, scripts and systemd units.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use similar::{Algorithm, DiffTag, capture_diff_slices, group_diff_ops};
+
+use crate::nix::{StorePath, System};
+use crate::redact::redact;
+
+const MAX_FILES: usize = 5000;
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
+const CONTEXT_LINES: usize = 2;
+/// JSON is often generated as one long line, which is unreadable as a diff.
+const LONG_LINE: usize = 200;
+
+/// Folders of links to packages. Comparing them would repeat every file of every changed package.
+const PROFILES: &[&str] = &["system-path", "user-environment", "home-manager-path"];
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Contents {
+    /// Nothing differs except store paths that the plan already lists as changes.
+    Same,
+    /// The files that changed, by their path inside the store path. The path is empty when the
+    /// store path is itself a file.
+    Changed(BTreeMap<String, FileChange>),
+    /// Why the contents were not compared.
+    Skipped(&'static str),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FileChange {
+    Added,
+    Removed,
+    Text(Vec<Line>, Option<Mode>),
+    Link(String, String),
+    /// A change with nothing to show, in words.
+    Other(&'static str),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Mode {
+    Executable,
+    NotExecutable,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Line {
+    Kept(String),
+    Removed(String),
+    Added(String),
+    Hidden(usize),
+}
+
+enum Entry {
+    File { bytes: Vec<u8>, executable: bool },
+    Link(String),
+    EmptyFolder,
+}
+
+type Tree = BTreeMap<String, Entry>;
+
+/// Whether this is a config, a script or the like, and not a package. Packages have a version and
+/// are folders.
+pub fn is_generated(path: &StorePath) -> Result<bool, String> {
+    if path.version().is_none() {
+        return Ok(true);
+    }
+    let metadata =
+        fs::symlink_metadata(path.path()).map_err(|error| cannot_read(path.path(), &error))?;
+    Ok(metadata.is_file())
+}
+
+/// Compares generated store paths that share a name. `old` and `new` hold only the paths that the
+/// other system lacks.
+pub fn compare(
+    systems: (&System, &System),
+    old: &[&StorePath],
+    new: &[&StorePath],
+) -> Result<Contents, String> {
+    let old_side = Side::new(systems.0, systems.1);
+    let new_side = Side::new(systems.1, systems.0);
+    let name = old.first().map_or("", |path| path.name());
+    if PROFILES.contains(&name) {
+        return Ok(Contents::Skipped("links to packages not compared"));
+    }
+    let (Some(mut old), Some(mut new)) = (read_trees(old)?, read_trees(new)?) else {
+        return Ok(Contents::Skipped("too large to compare"));
+    };
+    let changes = |old: &Tree, new: &Tree| compare_trees(name, (&old_side, old), (&new_side, new));
+    // Several paths can share a name. Set aside the ones that match, and compare the rest only when
+    // it is clear which belong together.
+    old.retain(|old| {
+        let twin = new.iter().position(|new| changes(old, new).is_empty());
+        twin.map(|at| new.swap_remove(at)).is_none()
+    });
+    Ok(match (old.as_slice(), new.as_slice()) {
+        ([], []) => Contents::Same,
+        ([old], [new]) => Contents::Changed(changes(old, new)),
+        _ => Contents::Skipped("several share this name, contents not compared"),
+    })
+}
+
+/// Reads whole store paths, or returns `None` when that would be too much.
+fn read_trees(paths: &[&StorePath]) -> Result<Option<Vec<Tree>>, String> {
+    let mut budget = Budget {
+        files: MAX_FILES,
+        bytes: MAX_BYTES,
+    };
+    let mut trees = Vec::new();
+    for path in paths {
+        let mut tree = Tree::new();
+        if !read_tree(Path::new(path.path()), "", &mut tree, &mut budget)? {
+            return Ok(None);
+        }
+        trees.push(tree);
+    }
+    Ok(Some(trees))
+}
+
+struct Budget {
+    files: usize,
+    bytes: u64,
+}
+
+fn read_tree(
+    path: &Path,
+    inside: &str,
+    tree: &mut Tree,
+    budget: &mut Budget,
+) -> Result<bool, String> {
+    let failed = |error: std::io::Error| cannot_read(&path.display().to_string(), &error);
+    let metadata = fs::symlink_metadata(path).map_err(failed)?;
+    let Some(files) = budget.files.checked_sub(1) else {
+        return Ok(false);
+    };
+    budget.files = files;
+
+    if metadata.is_dir() {
+        let mut names = BTreeSet::new();
+        for entry in fs::read_dir(path).map_err(failed)? {
+            names.insert(entry.map_err(failed)?.file_name());
+        }
+        if names.is_empty() {
+            tree.insert(inside.to_owned(), Entry::EmptyFolder);
+        }
+        for name in names {
+            let child = name
+                .to_str()
+                .ok_or_else(|| format!("{} has a file name that is not UTF-8", path.display()))?;
+            let inside = match inside {
+                "" => child.to_owned(),
+                _ => format!("{inside}/{child}"),
+            };
+            if !read_tree(&path.join(child), &inside, tree, budget)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    let entry = if metadata.is_symlink() {
+        let target = fs::read_link(path).map_err(failed)?;
+        let target = target
+            .to_str()
+            .ok_or_else(|| format!("{} is a link that is not UTF-8", path.display()))?;
+        Entry::Link(target.to_owned())
+    } else {
+        let Some(bytes) = budget.bytes.checked_sub(metadata.len()) else {
+            return Ok(false);
+        };
+        budget.bytes = bytes;
+        Entry::File {
+            bytes: fs::read(path).map_err(failed)?,
+            executable: metadata.permissions().mode() & 0o111 != 0,
+        }
+    };
+    tree.insert(inside.to_owned(), entry);
+    Ok(true)
+}
+
+fn cannot_read(path: &str, error: &std::io::Error) -> String {
+    format!("cannot read {path}: {error}")
+}
+
+fn compare_trees(
+    store_name: &str,
+    (old_side, old): (&Side, &Tree),
+    (new_side, new): (&Side, &Tree),
+) -> BTreeMap<String, FileChange> {
+    let inside: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    inside
+        .into_iter()
+        .filter_map(|inside| {
+            let change = match (old.get(inside), new.get(inside)) {
+                (Some(old), Some(new)) => {
+                    let name = match inside.rsplit_once('/') {
+                        Some((_, name)) => name,
+                        None if inside.is_empty() => store_name,
+                        None => inside,
+                    };
+                    compare_entries(name, (old_side, old), (new_side, new))?
+                }
+                (Some(_), None) => FileChange::Removed,
+                (None, _) => FileChange::Added,
+            };
+            Some((inside.clone(), change))
+        })
+        .collect()
+}
+
+fn compare_entries(
+    name: &str,
+    (old_side, old): (&Side, &Entry),
+    (new_side, new): (&Side, &Entry),
+) -> Option<FileChange> {
+    match (old, new) {
+        (Entry::EmptyFolder, Entry::EmptyFolder) => None,
+        (Entry::Link(old), Entry::Link(new)) => (old_side.key(old) != new_side.key(new))
+            .then(|| FileChange::Link(old_side.show(old), new_side.show(new))),
+        (
+            Entry::File {
+                bytes: old,
+                executable: old_mode,
+            },
+            Entry::File {
+                bytes: new,
+                executable: new_mode,
+            },
+        ) => {
+            let mode = (old_mode != new_mode).then_some(if *new_mode {
+                Mode::Executable
+            } else {
+                Mode::NotExecutable
+            });
+            let text = |bytes| {
+                std::str::from_utf8(bytes)
+                    .ok()
+                    .filter(|text| !text.contains('\0'))
+            };
+            let (Some(old), Some(new)) = (text(old), text(new)) else {
+                // One character per byte, so nothing is lost by treating it as text.
+                let text = |bytes: &[u8]| -> String {
+                    bytes.iter().map(|byte| char::from(*byte)).collect()
+                };
+                return if old_side.key(&text(old)) != new_side.key(&text(new)) {
+                    Some(FileChange::Other("binary contents changed"))
+                } else {
+                    mode.map(|mode| FileChange::Text(Vec::new(), Some(mode)))
+                };
+            };
+            let lines = compare_text(name, (old_side, old), (new_side, new));
+            if !lines.is_empty() || mode.is_some() {
+                Some(FileChange::Text(lines, mode))
+            } else if old_side.key(old) != new_side.key(new) {
+                Some(FileChange::Other("only line endings changed"))
+            } else {
+                None
+            }
+        }
+        _ => Some(FileChange::Other("replaced by another kind of file")),
+    }
+}
+
+fn compare_text(
+    name: &str,
+    (old_side, old): (&Side, &str),
+    (new_side, new): (&Side, &str),
+) -> Vec<Line> {
+    let keys = |side: &Side, text: &str| -> Vec<String> {
+        split_lines(text)
+            .iter()
+            .map(|line| side.key(line))
+            .collect()
+    };
+    let (old_keys, new_keys) = (keys(old_side, old), keys(new_side, new));
+    if old_keys == new_keys {
+        return Vec::new();
+    }
+    let shown = |side: &Side, text: &str| -> Vec<String> {
+        let lines: Vec<String> = split_lines(text)
+            .iter()
+            .map(|line| side.show(line))
+            .collect();
+        redact(name, &lines)
+    };
+    let (old, new) = (shown(old_side, old), shown(new_side, new));
+
+    let ops = capture_diff_slices(Algorithm::Myers, &old_keys, &new_keys);
+    let mut lines = Vec::new();
+    let mut shown_until = 0;
+    for op in group_diff_ops(ops, CONTEXT_LINES).iter().flatten() {
+        let (tag, old_range, new_range) = op.as_tag_tuple();
+        if new_range.start > shown_until {
+            lines.push(Line::Hidden(new_range.start - shown_until));
+        }
+        shown_until = new_range.end;
+        if tag == DiffTag::Equal {
+            lines.extend(new[new_range].iter().cloned().map(Line::Kept));
+        } else {
+            lines.extend(old[old_range].iter().cloned().map(Line::Removed));
+            lines.extend(new[new_range].iter().cloned().map(Line::Added));
+        }
+    }
+    if new.len() > shown_until {
+        lines.push(Line::Hidden(new.len() - shown_until));
+    }
+    lines
+}
+
+/// Splits text into lines, and long JSON lines further into one line per item.
+fn split_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .flat_map(|line| {
+            if line.len() > LONG_LINE && line.starts_with(['{', '[']) {
+                split_json(line)
+            } else {
+                vec![line.to_owned()]
+            }
+        })
+        .collect()
+}
+
+fn split_json(line: &str) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    let mut depth = 0_usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let start_line = |lines: &mut Vec<String>, depth: usize| lines.push("  ".repeat(depth));
+    for c in line.chars() {
+        let structural = !in_string;
+        if structural && matches!(c, '}' | ']') {
+            depth = depth.saturating_sub(1);
+            start_line(&mut lines, depth);
+        }
+        if let Some(line) = lines.last_mut() {
+            line.push(c);
+        }
+        if structural && matches!(c, '{' | '[') {
+            depth += 1;
+            start_line(&mut lines, depth);
+        } else if structural && c == ',' {
+            start_line(&mut lines, depth);
+        }
+        if c == '"' && !escaped {
+            in_string = !in_string;
+        }
+        escaped = in_string && c == '\\' && !escaped;
+    }
+    lines
+}
+
+/// One of the two systems, which knows the store paths that its files refer to.
+struct Side<'a> {
+    own: &'a System,
+    other: &'a System,
+}
+
+impl<'a> Side<'a> {
+    fn new(own: &'a System, other: &'a System) -> Self {
+        Self { own, other }
+    }
+
+    /// Text for comparing. A store path that the other system lacks becomes its bare name, because
+    /// the plan lists that path as a change already. Without this, one new glibc would show every
+    /// script as changed.
+    fn key(&self, text: &str) -> String {
+        self.replace_store_paths(text, |path| {
+            if self.other.closure.contains(path) {
+                path.path().to_owned()
+            } else {
+                format!("/nix/store/…-{}", path.name_and_output())
+            }
+        })
+    }
+
+    /// Text for people, without the hashes.
+    fn show(&self, text: &str) -> String {
+        self.replace_store_paths(text, |path| format!("/nix/store/…-{}", path.full_name()))
+    }
+
+    fn replace_store_paths(&self, text: &str, replace: impl Fn(&StorePath) -> String) -> String {
+        let store = self.own.store();
+        let mut result = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find(store) {
+            let (before, from_store) = rest.split_at(at);
+            result.push_str(before);
+            match self.own.path_at_start(from_store) {
+                Some(path) => {
+                    result.push_str(&replace(&path));
+                    rest = &from_store[path.path().len()..];
+                }
+                // Not a path this system needs, so nothing else in the plan mentions it.
+                None => {
+                    result.push_str(store);
+                    rest = &from_store[store.len()..];
+                }
+            }
+        }
+        result + rest
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_long_json_lines_are_split() {
+        let short = r#"{"a":1,"b":2}"#;
+        assert_eq!(split_lines(short), [short]);
+
+        let long = format!(r#"{{"a":"{}","b":[1,"x, \" y"]}}"#, "z".repeat(LONG_LINE));
+        let lines = split_lines(&long);
+        assert_eq!(lines.len(), 7, "{lines:?}");
+        assert_eq!(lines[4], r#"    "x, \" y""#);
+    }
+}

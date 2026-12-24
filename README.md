@@ -2,6 +2,8 @@
 
 Shows what changes between two NixOS or nix-darwin systems, laid out like an OpenTofu plan.
 
+![A plan for a demo NixOS system, with packages and config files added, changed and removed](docs/plan.png)
+
 ```sh
 tack .#my-host         # compare the running system with your flake
 tack ./result          # compare the running system with a built one
@@ -21,6 +23,35 @@ switches to the system in that plan without building again. It uses `sudo` for t
 - On NixOS, the new system's `nixos-rebuild` must know `--store-path`, which 25.11's does not.
 - On a Mac, nix-darwin can also upgrade or remove Homebrew packages. The plan does not show those, so
   tack asks even when the plan has no changes.
+
+## What the diff shows
+
+| Now | |
+| --- | --- |
+| Packages | Those in `environment.systemPackages`: added, removed, or with a new version |
+| Dependencies | Every other store path the system needs |
+| Rebuilds | A package with the same version but a different build |
+| Config files and scripts | The lines that changed, including systemd units, launchd plists and the activation script |
+
+| Planned | |
+| --- | --- |
+| Home Manager packages | As their own section. Today they are among the dependencies |
+| Services | As their own section, saying which units were added, changed or removed |
+| New and removed files | Their contents. Today only their names are shown |
+| Files inside packages | What differs in a package rebuilt at the same version |
+
+| Later | |
+| --- | --- |
+| Homebrew versions | nix-darwin leaves these to Homebrew, so they are not in the Nix store |
+| Options | Which NixOS or nix-darwin option caused a change |
+
+Unchanged items are hidden behind a count. So are files where only the paths of packages changed,
+because the plan lists those packages already.
+
+**Check a plan before you share it.** tack replaces values that look like passwords, tokens and keys
+with `(sensitive value)`. It guesses from names and shapes, so it can miss some.
+
+Colours are off when the output is not a terminal, or when `NO_COLOR` is set.
 
 ## Development
 

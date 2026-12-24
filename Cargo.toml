@@ -6,3 +6,6 @@ description = "Show what a Nix flake change does to the live system"
 license = "MIT"
 repository = "https://github.com/adampie/tack"
 publish = false
+
+[dependencies]
+similar = { version = "3.3.0", default-features = false, features = ["text"] }

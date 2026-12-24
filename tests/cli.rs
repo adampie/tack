@@ -29,15 +29,15 @@ fn a_changed_system_is_shown_like_an_opentofu_plan() {
       ~ "hello"   = "0.0.1" -> "0.0.3"
       + "ripgrep" = "14.1.0"
       - "vim"     = "9.1" -> null
-        # (1 unchanged hidden)
+        # (1 unchanged element hidden)
     }}
 
   ~ dependencies = {{
       ~ "openssl"     = "3.3.1" -> "3.3.2"
       + "pcre2"       = "10.44"
-      ~ "system-path" = (no version) # rebuilt
+      ~ "system-path" = (no version) # rebuilt, links to packages not compared
       - "zlib"        = "1.3" -> null
-        # (1 unchanged hidden)
+        # (1 unchanged element hidden)
     }}
 
 Plan: 2 to add, 5 to change, 2 to remove.
@@ -67,7 +67,10 @@ fn systems_that_differ_only_in_themselves_are_not_unchanged() {
     let shown = fixture.compare(&old, &new).success();
 
     assert!(!shown.contains("No changes"), "{shown}");
-    assert!(shown.contains("# packages (1 unchanged hidden)"), "{shown}");
+    assert!(
+        shown.contains("# packages (1 unchanged element hidden)"),
+        "{shown}"
+    );
     assert!(
         shown.contains("Plan: 0 to add, 1 to change, 0 to remove."),
         "{shown}"
@@ -243,6 +246,210 @@ fn a_flake_without_a_system_name_is_an_error() {
 #[test]
 fn running_it_without_a_system_is_an_error() {
     assert!(tack().run_to_end().failure().contains("Usage:"));
+}
+
+#[test]
+fn a_changed_config_file_shows_the_lines_that_changed() {
+    let fixture = Fixture::new();
+
+    let shown = fixture
+        .compare_file(
+            "app.conf",
+            "a\nb\nc\nworkers = 1\nd\ne\nf\n",
+            "a\nb\nc\nworkers = 2\nd\ne\nf\n",
+        )
+        .success();
+
+    let expected = r#"
+      ~ "app.conf"    = <<-EOT
+            # (1 unchanged line hidden)
+            b
+            c
+          - workers = 1
+          + workers = 2
+            d
+            e
+            # (1 unchanged line hidden)
+        EOT
+"#;
+    assert!(shown.contains(expected), "{shown}");
+}
+
+#[test]
+fn changed_added_and_removed_files_in_a_folder_are_shown() {
+    let fixture = Fixture::new();
+    fixture.file_inside("etc#old", "etc/hosts", "one\n");
+    fixture.file_inside("etc#old", "etc/gone", "");
+    fixture.file_inside("etc#new", "etc/hosts", "two\n");
+    fixture.file_inside("etc#new", "etc/fresh", "");
+    let old = fixture.system("old", &[], &["etc#old"]);
+    let new = fixture.system("new", &[], &["etc#new"]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    let expected = r#"
+      ~ "etc"         = {
+          + "etc/fresh" = (new file)
+          - "etc/gone" = (file) -> null
+          ~ "etc/hosts" = <<-EOT
+              - one
+              + two
+            EOT
+        }
+"#;
+    assert!(shown.contains(expected), "{shown}");
+}
+
+#[test]
+fn a_changed_activation_script_is_shown() {
+    let fixture = Fixture::new();
+    fixture.file_inside("nixos-system-demo-25.11#old", "activate", "echo one\n");
+    fixture.file_inside("nixos-system-demo-25.11#new", "activate", "echo two\n");
+    let old = fixture.system("old", &[], &[]);
+    let new = fixture.system("new", &[], &[]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    assert!(shown.contains("~ system_files = {"), "{shown}");
+    assert!(shown.contains("+ echo two"), "{shown}");
+}
+
+#[test]
+fn a_script_that_only_points_at_an_updated_package_is_counted_and_not_shown() {
+    let fixture = Fixture::new();
+    let script = |version| format!("exec {}/bin/tool\n", fixture.store_path(version).display());
+    fixture.store_file("start#old", &script("tool-1.0"));
+    fixture.store_file("start#new", &script("tool-2.0"));
+    let old = fixture.system("old", &[], &["start#old", "tool-1.0"]);
+    let new = fixture.system("new", &[], &["start#new", "tool-2.0"]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    assert!(
+        shown.contains(r#""tool"        = "1.0" -> "2.0""#),
+        "{shown}"
+    );
+    assert!(!shown.contains(r#""start""#), "{shown}");
+    assert!(
+        shown.contains("# (1 element with only store paths changed hidden)"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_script_that_switches_between_versions_both_systems_have_is_shown() {
+    let fixture = Fixture::new();
+    let script = |version| format!("exec {}/bin/tool\n", fixture.store_path(version).display());
+    fixture.store_file("start#old", &script("tool-1.0"));
+    fixture.store_file("start#new", &script("tool-2.0"));
+    let old = fixture.system("old", &[], &["start#old", "tool-1.0", "tool-2.0"]);
+    let new = fixture.system("new", &[], &["start#new", "tool-1.0", "tool-2.0"]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    assert!(
+        shown.contains("- exec /nix/store/…-tool-1.0/bin/tool"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("+ exec /nix/store/…-tool-2.0/bin/tool"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_changed_secret_is_shown_as_changed_without_its_value() {
+    let fixture = Fixture::new();
+
+    let shown = fixture
+        .compare_file(
+            "app.conf",
+            "password = hunter2\n",
+            "password = correct-horse\n",
+        )
+        .success();
+
+    assert!(shown.contains("- password = (sensitive value)"), "{shown}");
+    assert!(shown.contains("+ password = (sensitive value)"), "{shown}");
+    assert!(
+        !shown.contains("hunter2") && !shown.contains("horse"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_change_without_lines_to_show_is_still_reported() {
+    for (old, new, expected) in [
+        ("a", "a\n", "(only line endings changed)"),
+        ("a\0b", "a\0c", "(binary contents changed)"),
+    ] {
+        let fixture = Fixture::new();
+        let shown = fixture.compare_file("app.conf", old, new).success();
+        assert!(shown.contains(expected), "{shown}");
+    }
+}
+
+#[test]
+fn files_that_share_a_name_are_not_paired_by_guessing() {
+    let fixture = Fixture::new();
+    for (name, text) in [
+        ("conf#1", "1"),
+        ("conf#2", "2"),
+        ("conf#3", "3"),
+        ("conf#4", "4"),
+    ] {
+        fixture.store_file(name, text);
+    }
+    let old = fixture.system("old", &[], &["conf#1", "conf#2"]);
+    let new = fixture.system("new", &[], &["conf#3", "conf#4"]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    assert!(
+        shown.contains("several share this name, contents not compared"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_an_error() {
+    let fixture = Fixture::new();
+    let old = fixture.system("old", &[], &["app.conf#old"]);
+    let new = fixture.system("new", &[], &["app.conf#new"]);
+    std::fs::remove_dir(fixture.store_path("app.conf#new")).unwrap();
+
+    let error = fixture.compare(&old, &new).failure();
+
+    assert!(error.contains("cannot read"), "{error}");
+}
+
+#[test]
+fn a_file_cannot_send_commands_to_the_terminal() {
+    let fixture = Fixture::new();
+
+    let shown = fixture
+        .compare_file("app.conf", "a\n", "a\x1b[2K\rb\n")
+        .success();
+
+    assert!(shown.contains(r"+ a\u{1b}[2K\rb"), "{shown}");
+    assert!(!shown.contains('\x1b'), "{shown}");
+}
+
+#[test]
+fn colours_mark_added_removed_and_changed() {
+    let fixture = Fixture::new();
+    let old = fixture.system("old", &["a-1", "b-1"], &[]);
+    let new = fixture.system("new", &["b-2", "c-1"], &[]);
+
+    let shown = fixture.compare_in_colour(&old, &new).success();
+
+    for expected in [
+        "\x1b[31m-\x1b[0m \"a\"",
+        "\x1b[33m~\x1b[0m \"b\"",
+        "\x1b[32m+\x1b[0m \"c\"",
+    ] {
+        assert!(shown.contains(expected), "{shown:?}");
+    }
 }
 
 #[test]

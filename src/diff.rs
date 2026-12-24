@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::contents::{self, Contents};
 use crate::nix::{StorePath, System};
 
 /// How many store paths have each version. `None` is a path without a version in its name.
@@ -10,25 +11,34 @@ pub enum Change {
     Added(Versions),
     Removed(Versions),
     Updated(Versions, Versions),
-    /// The versions are the same but the store paths are not.
-    Rebuilt(Versions),
+    /// The versions are the same but the store paths are not. The contents are `None` for packages,
+    /// which tack does not look inside.
+    Rebuilt(Versions, Option<Contents>),
 }
 
 #[derive(Debug, Default)]
 pub struct Section {
     pub changes: BTreeMap<String, Change>,
     pub unchanged: usize,
+    /// Generated files whose contents differ only in store paths that are listed as changes.
+    pub same_contents: usize,
+}
+
+pub struct SystemChange {
+    pub old: String,
+    pub new: String,
+    pub contents: Contents,
 }
 
 pub struct Diff {
-    /// The old and new system paths, or `None` when they are the same.
-    pub system: Option<(String, String)>,
+    /// `None` when both are the same system.
+    pub system: Option<SystemChange>,
     pub packages: Section,
     pub dependencies: Section,
 }
 
 impl Diff {
-    pub fn between(old: &System, new: &System) -> Self {
+    pub fn between(old: &System, new: &System) -> Result<Self, String> {
         // A path shown under packages on either side is left out here on both, so a package that
         // stays only as a dependency is a removal and not also an addition.
         let dependencies = |system: &System| -> BTreeSet<StorePath> {
@@ -43,17 +53,29 @@ impl Diff {
                 .cloned()
                 .collect()
         };
-        Self {
-            system: (old.root != new.root)
-                .then(|| (old.root.path().to_owned(), new.root.path().to_owned())),
-            packages: Section::between(&old.packages, &new.packages),
-            dependencies: Section::between(&dependencies(old), &dependencies(new)),
-        }
+        let system = if old.root == new.root {
+            None
+        } else {
+            Some(SystemChange {
+                old: old.root.path().to_owned(),
+                new: new.root.path().to_owned(),
+                contents: contents::compare((old, new), &[&old.root], &[&new.root])?,
+            })
+        };
+        Ok(Self {
+            system,
+            packages: Section::between((old, new), &old.packages, &new.packages)?,
+            dependencies: Section::between((old, new), &dependencies(old), &dependencies(new))?,
+        })
     }
 }
 
 impl Section {
-    fn between(old: &BTreeSet<StorePath>, new: &BTreeSet<StorePath>) -> Self {
+    fn between(
+        systems: (&System, &System),
+        old: &BTreeSet<StorePath>,
+        new: &BTreeSet<StorePath>,
+    ) -> Result<Self, String> {
         let old = by_name(old);
         let new = by_name(new);
         let names: BTreeSet<&str> = old.keys().chain(new.keys()).copied().collect();
@@ -66,11 +88,16 @@ impl Section {
                     continue;
                 }
                 (Some(old), Some(new)) => {
-                    let (old, new) = (versions(old), versions(new));
-                    if old == new {
-                        Change::Rebuilt(new)
+                    let (old_versions, new_versions) = (versions(old), versions(new));
+                    if old_versions != new_versions {
+                        Change::Updated(old_versions, new_versions)
                     } else {
-                        Change::Updated(old, new)
+                        let contents = compare_contents(systems, old, new)?;
+                        if contents == Some(Contents::Same) {
+                            section.same_contents += 1;
+                            continue;
+                        }
+                        Change::Rebuilt(new_versions, contents)
                     }
                 }
                 (Some(old), None) => Change::Removed(versions(old)),
@@ -79,8 +106,23 @@ impl Section {
             };
             section.changes.insert(name.to_owned(), change);
         }
-        section
+        Ok(section)
     }
+}
+
+fn compare_contents(
+    systems: (&System, &System),
+    old: &BTreeSet<&StorePath>,
+    new: &BTreeSet<&StorePath>,
+) -> Result<Option<Contents>, String> {
+    let old_only: Vec<&StorePath> = old.difference(new).copied().collect();
+    let new_only: Vec<&StorePath> = new.difference(old).copied().collect();
+    for path in old_only.iter().chain(&new_only) {
+        if !contents::is_generated(path)? {
+            return Ok(None);
+        }
+    }
+    contents::compare(systems, &old_only, &new_only).map(Some)
 }
 
 fn by_name(paths: &BTreeSet<StorePath>) -> BTreeMap<&str, BTreeSet<&StorePath>> {

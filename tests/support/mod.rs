@@ -67,8 +67,34 @@ impl Fixture {
             .root
             .join("store")
             .join(format!("{:032x}-{full_name}", hasher.finish()));
-        fs::create_dir_all(&path).unwrap();
+        if !path.exists() {
+            fs::create_dir(&path).unwrap();
+        }
         path
+    }
+
+    /// Makes a store path that is a single file. Call it before `system`, which makes any path that
+    /// does not exist yet as an empty folder.
+    pub fn store_file(&self, name: &str, text: &str) {
+        let path = self.store_path(name);
+        fs::remove_dir(&path).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    pub fn file_inside(&self, name: &str, inside: &str, text: &str) {
+        let path = self.store_path(name).join(inside);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// Compares two systems that differ in one generated file.
+    pub fn compare_file(&self, name: &str, old: &str, new: &str) -> Outcome {
+        let (old_name, new_name) = (format!("{name}#old"), format!("{name}#new"));
+        self.store_file(&old_name, old);
+        self.store_file(&new_name, new);
+        let old = self.system("old", &[], &[&old_name]);
+        let new = self.system("new", &[], &[&new_name]);
+        self.compare(&old, &new)
     }
 
     pub fn fail_query(&self, id: &str, query: &str) {
@@ -122,7 +148,16 @@ impl Fixture {
     }
 
     pub fn compare(&self, old: &Path, new: &Path) -> Outcome {
+        self.run(tack(), old, new)
+    }
+
+    pub fn compare_in_colour(&self, old: &Path, new: &Path) -> Outcome {
         let mut tack = tack();
+        tack.0.env("CLICOLOR_FORCE", "1");
+        self.run(tack, old, new)
+    }
+
+    fn run(&self, mut tack: Tack, old: &Path, new: &Path) -> Outcome {
         tack.0
             .current_dir(&self.root)
             .env("PATH", self.root.join("bin"))
@@ -157,7 +192,9 @@ fn write_lines(file: &Path, lines: &[impl AsRef<Path>]) {
 pub struct Tack(Command);
 
 pub fn tack() -> Tack {
-    Tack(Command::new(env!("CARGO_BIN_EXE_tack")))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tack"));
+    command.env_remove("CLICOLOR_FORCE").env_remove("NO_COLOR");
+    Tack(command)
 }
 
 impl Tack {
