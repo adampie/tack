@@ -1,0 +1,172 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const HASH_LENGTH: usize = 32;
+
+/// A path in the Nix store, such as `/nix/store/<hash>-hello-2.12.1`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct StorePath {
+    path: String,
+    name: String,
+    version: Option<String>,
+}
+
+impl StorePath {
+    fn parse(path: &str) -> Result<Self, String> {
+        let invalid = || format!("{path:?} is not a Nix store path");
+        let (_, base) = path.rsplit_once('/').ok_or_else(invalid)?;
+        let (hash, full_name) = base.split_once('-').ok_or_else(invalid)?;
+        let valid_hash = hash.len() == HASH_LENGTH
+            && hash
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase());
+        if !valid_hash || full_name.is_empty() {
+            return Err(invalid());
+        }
+        let (name, version) = split_version(full_name);
+        Ok(Self {
+            path: path.to_owned(),
+            name: name.to_owned(),
+            version: version.map(str::to_owned),
+        })
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+}
+
+/// Splits like Nix's `builtins.parseDrvName`: the version starts after the first dash that is not
+/// followed by a letter.
+fn split_version(full_name: &str) -> (&str, Option<&str>) {
+    let dash = full_name
+        .as_bytes()
+        .windows(2)
+        .position(|pair| pair[0] == b'-' && !pair[1].is_ascii_alphabetic());
+    match dash {
+        Some(at) if at > 0 => (&full_name[..at], Some(&full_name[at + 1..])),
+        _ => (full_name, None),
+    }
+}
+
+/// Everything tack compares about one built NixOS or nix-darwin system.
+pub struct System {
+    pub root: StorePath,
+    /// What the system profile links to, which is what `environment.systemPackages` installs.
+    pub packages: BTreeSet<StorePath>,
+    /// Every store path the system needs, including `root` and `packages`.
+    pub closure: BTreeSet<StorePath>,
+}
+
+impl System {
+    pub fn read(path: &Path) -> Result<Self, String> {
+        let root = resolve(path).map_err(|error| {
+            let hint = if path.as_os_str().as_encoded_bytes().contains(&b'#') {
+                ". tack cannot build a flake yet, so build it first and pass ./result"
+            } else {
+                ""
+            };
+            format!("cannot read the system {}: {error}{hint}", path.display())
+        })?;
+        let profile = resolve(&Path::new(root.path()).join("sw")).map_err(|error| {
+            format!(
+                "{} is not a built system, because its sw profile cannot be read: {error}",
+                path.display()
+            )
+        })?;
+
+        let closure = query("--requisites", &root)?;
+        let mut packages = query("--references", &profile)?;
+        packages.remove(&profile);
+
+        let missing = [&root, &profile]
+            .into_iter()
+            .chain(&packages)
+            .find(|needed| !closure.contains(needed));
+        if let Some(missing) = missing {
+            return Err(format!(
+                "nix-store gave an incomplete answer for {}: {} is missing",
+                root.path(),
+                missing.path()
+            ));
+        }
+        Ok(Self {
+            root,
+            packages,
+            closure,
+        })
+    }
+}
+
+fn resolve(path: &Path) -> Result<StorePath, String> {
+    let real: PathBuf = fs::canonicalize(path).map_err(|error| error.to_string())?;
+    let real = real.to_str().ok_or("the path is not UTF-8")?;
+    StorePath::parse(real)
+}
+
+fn query(what: &str, path: &StorePath) -> Result<BTreeSet<StorePath>, String> {
+    let output = Command::new("nix-store")
+        .args(["--query", what, path.path()])
+        .output()
+        .map_err(|error| format!("cannot run nix-store: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "nix-store --query {what} {} failed ({}): {}",
+            path.path(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let stdout = String::from_utf8(output.stdout)
+        .map_err(|_| format!("nix-store --query {what} did not print UTF-8"))?;
+    stdout.lines().map(StorePath::parse).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_split_from_names_the_way_nix_does_it() {
+        let cases = [
+            ("hello-2.12.1", ("hello", Some("2.12.1"))),
+            (
+                "python3.12-requests-2.32.3",
+                ("python3.12-requests", Some("2.32.3")),
+            ),
+            ("glibc-2.40-66-bin", ("glibc", Some("2.40-66-bin"))),
+            ("nixos-system-pi-25.11", ("nixos-system-pi", Some("25.11"))),
+            ("system-path", ("system-path", None)),
+            ("unit-sshd.service", ("unit-sshd.service", None)),
+            ("trailing-", ("trailing-", None)),
+        ];
+        for (full_name, expected) in cases {
+            assert_eq!(split_version(full_name), expected, "{full_name}");
+        }
+    }
+
+    #[test]
+    fn a_line_that_is_not_a_store_path_is_refused() {
+        let hash = "0".repeat(HASH_LENGTH);
+        for line in [
+            "",
+            "warning: something",
+            "/nix/store/short-hello-1.0",
+            &format!("/nix/store/{hash}"),
+            &format!("/nix/store/{hash}-"),
+            &format!("/nix/store/{hash}-hello-1.0/bin"),
+        ] {
+            assert!(StorePath::parse(line).is_err(), "{line:?}");
+        }
+    }
+}
