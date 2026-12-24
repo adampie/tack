@@ -109,6 +109,9 @@ fn values_before(lines: &[String], at: usize) -> impl Iterator<Item = usize> {
     let is_first = |line: &str| line.trim_start().starts_with("- ");
     let is_end = move |line: &str| {
         let text = line.trim();
+        if text.is_empty() {
+            return false;
+        }
         // A bracket that closes can end what is nested in the same block.
         let is_nested = indent > 0 && key_indent(line) == indent && text.starts_with(['}', ']']);
         key_indent(line) < indent
@@ -629,6 +632,8 @@ fn hide_named_value(
         let is_mention = (is_command_end && !after.contains("<<<"))
             || (after.starts_with(')')
                 && !after.contains(") =")
+                // Such as `INSERT INTO users (name, password) VALUES ('me', 'hunter2')`.
+                && !after.to_ascii_lowercase().contains("values")
                 && before.contains(['(', '-', '$']))
             || (name_text == "passwd" && value.starts_with("--"));
         if is_mention {
