@@ -1,0 +1,69 @@
+# Temporary: finds out which public configs can be built mostly from the cache.
+name: Probe public configs
+on:
+  pull_request:
+    paths: [.github/workflows/public-configs.yml]
+permissions: {}
+jobs:
+  probe:
+    name: ${{ matrix.repo }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        repo:
+          - Misterio77/nix-config
+          - Mic92/dotfiles
+          - fufexan/dotfiles
+          - gvolpe/nix-config
+          - wimpysworld/nix-config
+          - ryan4yin/nix-config
+          - dustinlyons/nixos-config
+          - nix-community/infra
+          - jakehamilton/config
+          - hlissner/dotfiles
+          - viperML/dotfiles
+          - barrucadu/nixfiles
+          - NixOS/infra
+          - chvp/nixos-config
+          - Baitinq/nixos-config
+          - LongerHV/nixos-configuration
+          - mitchellh/nixos-config
+          - malob/nixpkgs
+          - MatthiasBenaets/nix-config
+          - kclejeune/system
+          - shaunsingh/nix-darwin-dotfiles
+          - AlexNabokikh/nix-config
+          - khaneliya/khanelinix
+          - lovesegfault/nix-config
+          - heywoodlh/nixos-configs
+          - ironicbadger/nix-config
+          - TLATER/dotfiles
+          - Xe/nixos-configs
+    steps:
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          github_access_token: ""
+          extra_nix_config: |
+            sandbox = true
+            accept-flake-config = false
+      - shell: bash
+        env:
+          REPO: ${{ matrix.repo }}
+        run: |
+          set -uo pipefail
+          unset GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          git clone -q --filter=blob:none --no-checkout "https://github.com/$REPO" src || exit 1
+          git -C src log -n 60 --format='%H %cs' -- flake.lock | awk 'NR==1||NR==4||NR==10||NR==25' | tee revs
+          rev=$(head -1 revs | cut -d' ' -f1)
+          flake="github:$REPO/$rev"
+          for set in nixosConfigurations darwinConfigurations; do
+            names=$(timeout 200 nix eval --raw "$flake#$set" --apply 'x: builtins.concatStringsSep "\n" (builtins.attrNames x)' </dev/null 2>err) || { echo "$set: $(grep -m1 error: err | cut -c1-150)"; continue; }
+            echo "$set: $(echo "$names" | tr '\n' ' ')"
+            for name in $(echo "$names" | head -8); do
+              timeout 300 nix build --dry-run "$flake#$set.\"$name\".config.system.build.toplevel" </dev/null >/dev/null 2>err
+              code=$?
+              echo "RESULT $REPO $set $name exit=$code $(grep -E 'will be (built|fetched)' err | tr '\n' ' ') $([ $code = 0 ] || grep error: err | tail -1 | cut -c1-200)"
+            done
+          done
