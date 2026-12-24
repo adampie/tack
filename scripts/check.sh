@@ -44,10 +44,25 @@ workflows() {
   fi
 }
 
+# Builds from a copy, because Nix cannot open this repo's SHA-256 Git history, and a plain folder would
+# take target/ into the store with it.
+package() {
+  local nix=(nix --extra-experimental-features "nix-command flakes")
+  local copy status
+  copy=$(mktemp -d) && copy=$(cd "$copy" && pwd -P) || return 1
+  cp -R flake.nix flake.lock Cargo.toml Cargo.lock src "$copy" &&
+    "${nix[@]}" flake check --no-update-lock-file --all-systems --no-build "path:$copy" &&
+    "${nix[@]}" run --no-update-lock-file "path:$copy" -- --version
+  status=$?
+  rm -rf "$copy"
+  return "$status"
+}
+
 check "format" cargo fmt --all --check
 check "clippy" cargo clippy --all-targets --locked -- -D warnings
 check "tests" cargo test --locked
 check "read-only" read_only
+check "package" package
 check "workflows" workflows
 
 if [ "${#failed[@]}" -gt 0 ]; then

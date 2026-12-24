@@ -24,6 +24,18 @@ switches to the system in that plan without building again. It uses `sudo` for t
 - On a Mac, nix-darwin can also upgrade or remove Homebrew packages. The plan does not show those, so
   tack asks even when the plan has no changes.
 
+## Install
+
+tack comes as a Nix flake for Apple silicon Macs and for Linux. To run the latest `main` without
+installing it:
+
+```sh
+nix run https://github.com/adampie/tack/archive/main.tar.gz -- .#my-host
+```
+
+`github:adampie/tack` does not work, because this repo uses SHA-256 Git hashes and Nix reads only
+SHA-1 ones. Inside a clone, use `path:.` instead of `.` for the same reason.
+
 ## What the diff shows
 
 | Now | |

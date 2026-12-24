@@ -1,5 +1,5 @@
 //! Runs tack against a store made of plain folders, with stand-ins for `nix` and `nix-store` that
-//! answer from files. CI has no Nix, and stand-ins can also fail in the ways a real one rarely does.
+//! answer from files. Stand-ins can also fail in the ways a real one rarely does.
 
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
