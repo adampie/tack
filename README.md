@@ -77,8 +77,9 @@ system itself. A package or folder counts once, however many of its files change
 | Config files and scripts | The lines that changed, including in systemd and launchd services |
 | Rebuilds | Packages that were built again at the same version |
 
-**Check a plan before you share it.** tack hides values that look like passwords, tokens and keys, but
-it works by guessing and can miss some.
+**Check a plan before you share it.** tack hides values that look like passwords, tokens and keys, in
+files, names and error messages. It works by guessing and can miss some. It hides nothing in what Nix
+prints in your terminal during a build, or in what your system prints while `tack apply` switches to it.
 
 ## Not in the plan yet
 

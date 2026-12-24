@@ -147,6 +147,23 @@ impl Fixture {
         fs::write(self.root.join("answers/built.fail"), "").unwrap();
     }
 
+    /// Sets what `nix` prints on stderr before anything else.
+    pub fn nix_says(&self, text: &str) {
+        fs::write(self.root.join("answers/nix-says"), text).unwrap();
+    }
+
+    /// Makes `nix` leave something running that keeps its stderr open.
+    pub fn nix_leaves_something_running(&self) {
+        fs::write(self.root.join("answers/lingers"), "").unwrap();
+    }
+
+    /// Makes a link inside a store path, which can point to any text.
+    pub fn link_inside(&self, name: &str, inside: &str, target: &str) {
+        let path = self.store_path(name).join(inside);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        symlink(target, path).unwrap();
+    }
+
     /// Sets which systems the flake in the current folder has. Until then, reading it fails.
     pub fn flake_has_systems(&self, names: &[&str]) {
         write_lines(&self.root.join("answers/systems"), names);
@@ -253,6 +270,12 @@ impl Outcome {
         assert!(self.success, "tack failed: {}", self.stderr);
         assert_eq!(self.stderr, "");
         self.stdout
+    }
+
+    /// What it printed when it was successful, on stdout and stderr.
+    pub fn both(self) -> (String, String) {
+        assert!(self.success, "tack failed: {}", self.stderr);
+        (self.stdout, self.stderr)
     }
 
     /// Every failure must leave stdout empty, so nobody can mistake it for a finished comparison.

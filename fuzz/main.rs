@@ -18,6 +18,8 @@ mod nix;
 mod redact;
 #[path = "../src/render.rs"]
 mod render;
+#[path = "../src/safe.rs"]
+mod safe;
 
 use contents::properties::fuzzing;
 

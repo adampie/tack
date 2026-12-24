@@ -1,7 +1,13 @@
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{self, BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
+
+use crate::safe;
 
 const HASH_LENGTH: usize = 32;
 /// The longest name Nix allows after the hash and its dash.
@@ -98,11 +104,11 @@ pub struct System {
 impl System {
     pub fn read(path: &Path) -> Result<Self, String> {
         let root = resolve(path)
-            .map_err(|error| format!("cannot read the system {}: {error}", path.display()))?;
+            .map_err(|error| format!("cannot read the system {}: {error}", safe::path(path)))?;
         let profile = resolve(&Path::new(root.path()).join("sw")).map_err(|error| {
             format!(
                 "{} is not a built system, because its sw profile cannot be read: {error}",
-                path.display()
+                safe::path(path)
             )
         })?;
 
@@ -145,7 +151,8 @@ impl System {
 /// Builds a flake's system and returns its store path. This adds to the Nix store and changes nothing
 /// else.
 pub fn build(installable: &str) -> Result<PathBuf, String> {
-    let output = Command::new("nix")
+    let mut command = Command::new("nix");
+    command
         .args([
             "build",
             "--extra-experimental-features",
@@ -155,16 +162,13 @@ pub fn build(installable: &str) -> Result<PathBuf, String> {
         // Fail when flake.lock is out of date, because a later switch could lock other versions
         // than the ones compared here.
         .arg("--no-update-lock-file")
-        .arg(installable)
-        // Builds can take long, so let Nix show its progress and errors itself.
-        .stderr(Stdio::inherit())
-        .output()
-        .map_err(|error| format!("cannot run nix: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("cannot build {installable} ({})", output.status));
+        .arg(installable);
+    let (status, stdout) = run_nix(&mut command, Progress::Shown)?;
+    if !status.success() {
+        return Err(format!("cannot build {installable} ({status})"));
     }
     let stdout =
-        String::from_utf8(output.stdout).map_err(|_| "nix build did not print UTF-8".to_owned())?;
+        String::from_utf8(stdout).map_err(|_| "nix build did not print UTF-8".to_owned())?;
     match stdout.lines().collect::<Vec<_>>().as_slice() {
         [path] => Ok(PathBuf::from(path)),
         paths => Err(format!(
@@ -179,7 +183,8 @@ pub fn attribute_names(flake: &str, output_name: &str) -> Result<Vec<String>, St
     let names = format!(
         r#"flake: builtins.concatStringsSep "\n" (builtins.attrNames (flake.{output_name} or {{ }}))"#
     );
-    let output = Command::new("nix")
+    let mut command = Command::new("nix");
+    command
         .args([
             "eval",
             "--extra-experimental-features",
@@ -188,34 +193,88 @@ pub fn attribute_names(flake: &str, output_name: &str) -> Result<Vec<String>, St
         .args(["--raw", "--no-update-lock-file"])
         // The dot after the # stands for all of the flake's outputs.
         .arg(format!("{flake}#."))
-        .args(["--apply", &names])
-        .stderr(Stdio::inherit())
-        .output()
-        .map_err(|error| format!("cannot run nix: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "cannot read the flake in this folder ({})",
-            output.status
-        ));
+        .args(["--apply", &names]);
+    let (status, stdout) = run_nix(&mut command, Progress::Shown)?;
+    if !status.success() {
+        return Err(format!("cannot read the flake in this folder ({status})"));
     }
     let stdout =
-        String::from_utf8(output.stdout).map_err(|_| "nix eval did not print UTF-8".to_owned())?;
+        String::from_utf8(stdout).map_err(|_| "nix eval did not print UTF-8".to_owned())?;
     Ok(stdout.lines().map(str::to_owned).collect())
+}
+
+/// Whether to let Nix draw on a terminal.
+#[derive(PartialEq, Eq)]
+enum Progress {
+    /// Builds can take hours, and Nix shows how far they are and asks questions only when it writes
+    /// to the terminal itself. Nothing is hidden there.
+    Shown,
+    NotShown,
+}
+
+/// Runs Nix, shows what it writes on stderr without the secrets, and returns its stdout.
+fn run_nix(command: &mut Command, progress: Progress) -> Result<(ExitStatus, Vec<u8>), String> {
+    let failed = |error: io::Error| format!("cannot run nix: {error}");
+    command.stdout(Stdio::piped());
+    if progress == Progress::Shown && io::stderr().is_terminal() {
+        let output = command.stderr(Stdio::inherit()).output().map_err(failed)?;
+        return Ok((output.status, output.stdout));
+    }
+    let mut child = command.stderr(Stdio::piped()).spawn().map_err(failed)?;
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let stdout = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.map_or(Ok(0), |mut stdout| stdout.read_to_end(&mut bytes))?;
+        Ok::<_, io::Error>(bytes)
+    });
+    let (sender, lines) = mpsc::channel();
+    thread::spawn(move || {
+        for line in stderr
+            .into_iter()
+            .flat_map(|e| BufReader::new(e).split(b'\n'))
+        {
+            let Ok(line) = line else { return };
+            if sender.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    loop {
+        match lines.recv_timeout(Duration::from_millis(200)) {
+            Ok(line) => {
+                let line = String::from_utf8_lossy(&line);
+                let line = safe::message(line.trim_end_matches('\r'));
+                // Nix has to finish even when nobody reads this.
+                let _ = writeln!(io::stderr(), "{line}");
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+            // What Nix started, such as an SSH connection to share, can keep stderr open after it.
+            Err(RecvTimeoutError::Timeout) => {
+                if child.try_wait().map_err(failed)?.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+    let status = child.wait().map_err(failed)?;
+    let stdout = stdout
+        .join()
+        .map_err(|_| "cannot read what nix printed".to_owned())?
+        .map_err(failed)?;
+    Ok((status, stdout))
 }
 
 /// Updates every input in the `flake.lock` of the flake in the current folder. It builds nothing.
 pub fn update_lock_file() -> Result<(), String> {
-    let status = Command::new("nix")
-        .args([
-            "flake",
-            "update",
-            "--extra-experimental-features",
-            "nix-command flakes",
-        ])
-        // Nix lists the inputs it changed on stderr, so let it show them itself.
-        .stdout(Stdio::null())
-        .status()
-        .map_err(|error| format!("cannot run nix: {error}"))?;
+    let mut command = Command::new("nix");
+    command.args([
+        "flake",
+        "update",
+        "--extra-experimental-features",
+        "nix-command flakes",
+    ]);
+    // Nix lists the inputs it changed on stderr, and their URLs can have tokens in them.
+    let (status, _) = run_nix(&mut command, Progress::NotShown)?;
     if !status.success() {
         return Err(format!("cannot update flake.lock ({status})"));
     }

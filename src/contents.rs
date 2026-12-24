@@ -9,6 +9,7 @@ use similar::{Algorithm, DiffTag, capture_diff_slices, group_diff_ops};
 
 use crate::nix::{StorePath, System, USER_PROFILES};
 use crate::redact::redact;
+use crate::safe;
 
 #[cfg(any(test, fuzzing))]
 #[path = "contents/properties.rs"]
@@ -83,8 +84,8 @@ pub fn is_generated(path: &StorePath) -> Result<bool, String> {
     if path.version().is_none() {
         return Ok(true);
     }
-    let metadata =
-        fs::symlink_metadata(path.path()).map_err(|error| cannot_read(path.path(), &error))?;
+    let metadata = fs::symlink_metadata(path.path())
+        .map_err(|error| cannot_read(Path::new(path.path()), &error))?;
     Ok(metadata.is_file())
 }
 
@@ -153,7 +154,7 @@ fn read_tree(
     tree: &mut Tree,
     budget: &mut Budget,
 ) -> Result<bool, String> {
-    let failed = |error: std::io::Error| cannot_read(&path.display().to_string(), &error);
+    let failed = |error: std::io::Error| cannot_read(path, &error);
     let metadata = fs::symlink_metadata(path).map_err(failed)?;
     let Some(files) = budget.files.checked_sub(1) else {
         return Ok(false);
@@ -171,7 +172,7 @@ fn read_tree(
         for name in names {
             let child = name
                 .to_str()
-                .ok_or_else(|| format!("{} has a file name that is not UTF-8", path.display()))?;
+                .ok_or_else(|| format!("{} has a file name that is not UTF-8", safe::path(path)))?;
             let inside = match inside {
                 "" => child.to_owned(),
                 _ => format!("{inside}/{child}"),
@@ -186,7 +187,7 @@ fn read_tree(
         let target = fs::read_link(path).map_err(failed)?;
         let target = target
             .to_str()
-            .ok_or_else(|| format!("{} is a link that is not UTF-8", path.display()))?;
+            .ok_or_else(|| format!("{} is a link that is not UTF-8", safe::path(path)))?;
         Entry::Link(target.to_owned())
     } else {
         let Some(bytes) = budget.bytes.checked_sub(metadata.len()) else {
@@ -202,8 +203,8 @@ fn read_tree(
     Ok(true)
 }
 
-fn cannot_read(path: &str, error: &std::io::Error) -> String {
-    format!("cannot read {path}: {error}")
+fn cannot_read(path: &Path, error: &std::io::Error) -> String {
+    format!("cannot read {}: {error}", safe::path(path))
 }
 
 fn compare_trees(

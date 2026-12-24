@@ -3,6 +3,9 @@
 # the systems in a flake, and a build that leaves no link
 # behind and does not touch flake.lock, so any other command fails the test that runs it.
 answers="${0%/*}/../answers"
+[ ! -e "$answers/nix-says" ] || /bin/cat "$answers/nix-says" >&2
+# Something that Nix started and that outlives it, such as a shared SSH connection.
+[ ! -e "$answers/lingers" ] || /bin/sleep 20 >/dev/null &
 if [ "$*" = "flake update --extra-experimental-features nix-command flakes" ]; then
   if [ -e "$answers/update.fail" ]; then
     echo "error: the update is broken" >&2

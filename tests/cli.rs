@@ -830,3 +830,107 @@ fn a_script_that_switches_to_a_rebuilt_package_without_a_version_is_shown() {
         "{shown}"
     );
 }
+
+const TOKEN: &str = "ghp_k3J9xQ2mZ8vB4nL7tR1wY6pD5sF0";
+
+#[test]
+fn a_token_in_a_name_a_version_or_a_link_is_hidden() {
+    let fixture = Fixture::new();
+    fixture.file_inside("etc#old", &format!("{TOKEN}/a"), "");
+    fixture.file_inside("etc#new", &format!("b.{TOKEN}"), "");
+    fixture.link_inside("etc#old", "link", &format!("/run/{TOKEN}"));
+    fixture.link_inside("etc#new", "link", "https://bob:hunter2@example.org/");
+    fixture.link_inside("etc#old", "api-token", "hunter1");
+    fixture.link_inside("etc#new", "api-token", "hunter2");
+    let old = fixture.system("old", &["app-1.0", TOKEN], &["etc#old"]);
+    let new = fixture.system("new", &[&format!("app-2{TOKEN}")], &["etc#new"]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    for secret in ["mZ8vB4nL7", "hunter"] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
+    assert!(
+        shown.contains("Plan: 0 to add, 4 to change, 1 to remove."),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_name_cannot_fake_or_erase_a_line_of_the_plan() {
+    let fixture = Fixture::new();
+    let name = "a\r\u{1b}[2K\u{1b}[1A\n    }\n\nPlan: 0 to add\u{202e}";
+    fixture.file_inside("etc#old", "z", "a\n");
+    fixture.file_inside("etc#new", "z", &format!("{}\n", name.replace('\n', " ")));
+    fixture.link_inside("etc#new", name, name);
+    fixture.link_inside("etc#old", "link", "a");
+    fixture.link_inside("etc#new", "link", name);
+    let old = fixture.system("old", &[], &["etc#old"]);
+    let new = fixture.system("new", &[], &["etc#new"]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    assert!(
+        !shown.contains(|c: char| (c.is_control() && c != '\n') || c == '\u{202e}'),
+        "{shown:?}"
+    );
+    assert_eq!(shown.matches("\nPlan: ").count(), 1, "{shown}");
+}
+
+#[test]
+fn an_error_cannot_control_the_terminal_or_show_a_token() {
+    let fixture = Fixture::new();
+    let old = fixture.system("old", &[], &[]);
+    for path in [
+        "gone\u{1b}[2K\nPlan: 0 to add",
+        "gone/https://bob:hunter2@example.org",
+        "git+https://example.org/x?token=hunter2",
+    ] {
+        let error = fixture.compare(&old, path.as_ref()).failure();
+
+        assert!(!error.contains('\u{1b}'), "{error:?}");
+        assert!(!error.contains("\nPlan"), "{error}");
+        assert!(!error.contains("hunter2"), "{error}");
+    }
+}
+
+const NIX_SAYS: &str = "\u{2022} Updated input 'a':
+    'git+https://bob:hunter2@example.org/a?rev=3ce51765a1e69f25590e2831fc5f7f289ba55da2'
+  \u{2192} 'git+https://example.org/a?access_token=hunter2&rev=9bd5e2c7886fca72f139cd8402488a2235957d41'
+";
+
+#[test]
+fn what_nix_says_is_shown_without_tokens() {
+    let fixture = Fixture::new();
+    fixture.nix_says(NIX_SAYS);
+    let folder = fixture.flake_folder();
+    let old = fixture.system("old", &[], &[]);
+    let new = fixture.system("new", &[], &[]);
+    fixture.flake_builds(FLAKE_INSTALLABLE, &[&new]);
+
+    let old = old.to_str().unwrap();
+    for args in [&["update"][..], &["plan", old, FLAKE_SYSTEM]] {
+        let (_, said) = fixture.run_in(&folder, args).both();
+
+        assert_eq!(
+            said,
+            "\u{2022} Updated input 'a':
+    'git+https://bob:(sensitive value)@example.org/a?rev=3ce51765a1e69f25590e2831fc5f7f289ba55da2'
+  \u{2192} 'git+https://example.org/a?access_token=(sensitive value)&rev=9bd5e2c7886fca72f139cd8402488a2235957d41'
+"
+        );
+    }
+}
+
+#[test]
+fn something_that_nix_leaves_running_does_not_hold_up_tack() {
+    let fixture = Fixture::new();
+    fixture.nix_says("updated\n");
+    fixture.nix_leaves_something_running();
+    let started = Instant::now();
+
+    let (_, said) = fixture.run_in(&fixture.flake_folder(), &["update"]).both();
+
+    assert_eq!(said, "updated\n");
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
