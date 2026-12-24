@@ -5,6 +5,9 @@ use std::process::{Command, Stdio};
 
 const HASH_LENGTH: usize = 32;
 
+/// What Home Manager and `users.users.<name>.packages` name the profiles they build.
+pub const USER_PROFILES: &[&str] = &["home-manager-path", "user-environment"];
+
 /// A path in the Nix store, such as `/nix/store/<hash>-hello-2.12.1`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StorePath {
@@ -83,7 +86,10 @@ pub struct System {
     pub root: StorePath,
     /// What the system profile links to, which is what `environment.systemPackages` installs.
     pub packages: BTreeSet<StorePath>,
-    /// Every store path the system needs, including `root` and `packages`.
+    /// What the profiles of its users link to: Home Manager's `home.packages`, and
+    /// `users.users.<name>.packages`.
+    pub user_packages: BTreeSet<StorePath>,
+    /// Every store path the system needs, including all of the above.
     pub closure: BTreeSet<StorePath>,
 }
 
@@ -102,9 +108,21 @@ impl System {
         let mut packages = query("--references", &profile)?;
         packages.remove(&profile);
 
+        let user_profiles: BTreeSet<&StorePath> = closure
+            .iter()
+            .filter(|path| USER_PROFILES.contains(&path.full_name()))
+            .collect();
+        let mut user_packages = BTreeSet::new();
+        for profile in &user_profiles {
+            user_packages.extend(query("--references", profile)?);
+        }
+        // One profile can link to the other, and neither is a package.
+        user_packages.retain(|path| !user_profiles.contains(path));
+
         let missing = [&root, &profile]
             .into_iter()
             .chain(&packages)
+            .chain(&user_packages)
             .find(|needed| !closure.contains(needed));
         if let Some(missing) = missing {
             return Err(format!(
@@ -116,6 +134,7 @@ impl System {
         Ok(Self {
             root,
             packages,
+            user_packages,
             closure,
         })
     }

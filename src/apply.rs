@@ -283,6 +283,7 @@ mod tests {
         System {
             root: StorePath::parse(path.to_str().unwrap()).unwrap(),
             packages: BTreeSet::new(),
+            user_packages: BTreeSet::new(),
             closure: BTreeSet::new(),
         }
     }

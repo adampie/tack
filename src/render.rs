@@ -76,8 +76,12 @@ fn render_with(paint: &Paint, diff: &Diff) -> String {
     };
     for (title, section) in [
         ("packages", &diff.packages),
+        ("user_packages", &diff.user_packages),
         ("dependencies", &diff.dependencies),
     ] {
+        if title == "user_packages" && section.is_empty() {
+            continue;
+        }
         render_section(paint, title, section, &mut lines);
         lines.push(String::new());
         totals.count(section);

@@ -459,3 +459,112 @@ fn applying_anything_but_one_system_is_an_error() {
         assert!(error.contains("apply expects one system"), "{error}");
     }
 }
+
+#[test]
+fn packages_of_users_have_their_own_section() {
+    let fixture = Fixture::new();
+    fixture.user_profile("home-manager-path#old", &["bat-1.0", "fd-1.0"]);
+    fixture.user_profile("home-manager-path#new", &["bat-2.0"]);
+    fixture.user_profile("user-environment#old", &["home-manager-path#old", "jq-1.0"]);
+    fixture.user_profile("user-environment#new", &["home-manager-path#new", "jq-1.0"]);
+    let old = [
+        "home-manager-path#old",
+        "user-environment#old",
+        "bat-1.0",
+        "fd-1.0",
+        "jq-1.0",
+    ];
+    let new = [
+        "home-manager-path#new",
+        "user-environment#new",
+        "bat-2.0",
+        "jq-1.0",
+        // Still needed by something else, but no longer the user's.
+        "fd-1.0",
+    ];
+    let old = fixture.system("old", &["git-1.0"], &old);
+    let new = fixture.system("new", &["git-1.0"], &new);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    let expected = r#"
+    # packages (1 unchanged element hidden)
+
+  ~ user_packages = {
+      ~ "bat" = "1.0" -> "2.0"
+      - "fd"  = "1.0" -> null
+        # (1 unchanged element hidden)
+    }
+
+  ~ dependencies = {
+      ~ "home-manager-path" = (no version) # rebuilt, links to packages not compared
+      ~ "system-path"       = (no version) # rebuilt, links to packages not compared
+      ~ "user-environment"  = (no version) # rebuilt, links to packages not compared
+    }
+"#;
+    assert!(shown.contains(expected), "{shown}");
+}
+
+#[test]
+fn a_failed_read_of_a_user_profile_is_an_error() {
+    let fixture = Fixture::new();
+    // The stand-in for nix-store has no answer for this profile.
+    let old = fixture.system("old", &[], &["home-manager-path#old"]);
+    let new = fixture.system("new", &[], &[]);
+
+    let error = fixture.compare(&old, &new).failure();
+
+    assert!(error.contains("--references"), "{error}");
+}
+
+#[test]
+fn a_comma_that_moves_in_json_is_shown() {
+    let fixture = Fixture::new();
+
+    let shown = fixture
+        .compare_file(
+            "a.json",
+            "{\n  \"a\": 1\n}\n",
+            "{\n  \"a\": 1,\n  \"b\": 2\n}\n",
+        )
+        .success();
+
+    assert!(shown.contains("-   \"a\": 1\n"), "{shown}");
+    assert!(shown.contains("+   \"a\": 1,\n"), "{shown}");
+}
+
+#[test]
+fn a_secret_nested_in_one_long_json_line_is_hidden() {
+    let fixture = Fixture::new();
+    let json = |secret, port| {
+        let filler = "x ".repeat(100);
+        format!(
+            r#"{{"a":"{filler}","credentials":{{"files":[{{"path":"{secret}"}}]}},"port":{port}}}"#
+        )
+    };
+
+    let shown = fixture
+        .compare_file("a.json", &json("hunter1", 80), &json("hunter2", 81))
+        .success();
+
+    assert!(shown.contains("(sensitive value)"), "{shown}");
+    assert!(shown.contains(r#"+   "port":81"#), "{shown}");
+    assert!(!shown.contains("hunter"), "{shown}");
+}
+
+#[test]
+fn a_secret_nested_under_a_sensitive_key_is_hidden() {
+    let fixture = Fixture::new();
+
+    let shown = fixture
+        .compare_file(
+            "app.yaml",
+            "credentials:\n  db:\n    user: hunter1\nport: 80\n",
+            "credentials:\n  db:\n    user: hunter2\nport: 80\n",
+        )
+        .success();
+
+    assert!(shown.contains("-     (sensitive value)"), "{shown}");
+    assert!(shown.contains("+     (sensitive value)"), "{shown}");
+    assert!(!shown.contains("hunter"), "{shown}");
+}

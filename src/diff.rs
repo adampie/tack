@@ -34,6 +34,7 @@ pub struct Diff {
     /// `None` when both are the same system.
     pub system: Option<SystemChange>,
     pub packages: Section,
+    pub user_packages: Section,
     pub dependencies: Section,
 }
 
@@ -41,14 +42,18 @@ impl Diff {
     pub fn between(old: &System, new: &System) -> Result<Self, String> {
         // A path shown under packages on either side is left out here on both, so a package that
         // stays only as a dependency is a removal and not also an addition.
+        let listed = [
+            &old.packages,
+            &new.packages,
+            &old.user_packages,
+            &new.user_packages,
+        ];
         let dependencies = |system: &System| -> BTreeSet<StorePath> {
             system
                 .closure
                 .iter()
                 .filter(|path| {
-                    **path != system.root
-                        && !old.packages.contains(path)
-                        && !new.packages.contains(path)
+                    **path != system.root && !listed.iter().any(|packages| packages.contains(path))
                 })
                 .cloned()
                 .collect()
@@ -65,12 +70,17 @@ impl Diff {
         Ok(Self {
             system,
             packages: Section::between((old, new), &old.packages, &new.packages)?,
+            user_packages: Section::between((old, new), &old.user_packages, &new.user_packages)?,
             dependencies: Section::between((old, new), &dependencies(old), &dependencies(new))?,
         })
     }
 }
 
 impl Section {
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.unchanged == 0 && self.same_contents == 0
+    }
+
     fn between(
         systems: (&System, &System),
         old: &BTreeSet<StorePath>,

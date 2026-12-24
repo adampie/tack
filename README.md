@@ -29,13 +29,13 @@ switches to the system in that plan without building again. It uses `sudo` for t
 | Now | |
 | --- | --- |
 | Packages | Those in `environment.systemPackages`: added, removed, or with a new version |
+| User packages | Those from Home Manager and `users.users.<name>.packages`, for all users together |
 | Dependencies | Every other store path the system needs |
 | Rebuilds | A package with the same version but a different build |
 | Config files and scripts | The lines that changed, including systemd units, launchd plists and the activation script |
 
 | Planned | |
 | --- | --- |
-| Home Manager packages | As their own section. Today they are among the dependencies |
 | Services | As their own section, saying which units were added, changed or removed |
 | New and removed files | Their contents. Today only their names are shown |
 | Files inside packages | What differs in a package rebuilt at the same version |
@@ -49,7 +49,8 @@ Unchanged items are hidden behind a count. So are files where only the paths of 
 because the plan lists those packages already.
 
 **Check a plan before you share it.** tack replaces values that look like passwords, tokens and keys
-with `(sensitive value)`. It guesses from names and shapes, so it can miss some.
+with `(sensitive value)`, and hides everything nested under a name like `credentials`. It still says
+that a hidden value changed. It guesses from names and shapes, so it can miss some.
 
 Colours are off when the output is not a terminal, or when `NO_COLOR` is set.
 

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use similar::{Algorithm, DiffTag, capture_diff_slices, group_diff_ops};
 
-use crate::nix::{StorePath, System};
+use crate::nix::{StorePath, System, USER_PROFILES};
 use crate::redact::redact;
 
 const MAX_FILES: usize = 5000;
@@ -16,8 +16,9 @@ const CONTEXT_LINES: usize = 2;
 /// JSON is often generated as one long line, which is unreadable as a diff.
 const LONG_LINE: usize = 200;
 
-/// Folders of links to packages. Comparing them would repeat every file of every changed package.
-const PROFILES: &[&str] = &["system-path", "user-environment", "home-manager-path"];
+/// A folder of links to packages, as the user profiles are. Comparing those would repeat every file
+/// of every changed package.
+const SYSTEM_PROFILE: &str = "system-path";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Contents {
@@ -83,7 +84,7 @@ pub fn compare(
     let old_side = Side::new(systems.0, systems.1);
     let new_side = Side::new(systems.1, systems.0);
     let name = old.first().map_or("", |path| path.name());
-    if PROFILES.contains(&name) {
+    if name == SYSTEM_PROFILE || USER_PROFILES.contains(&name) {
         return Ok(Contents::Skipped("links to packages not compared"));
     }
     let (Some(mut old), Some(mut new)) = (read_trees(old)?, read_trees(new)?) else {

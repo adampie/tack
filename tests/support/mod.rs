@@ -59,6 +59,15 @@ impl Fixture {
         system
     }
 
+    /// Makes a user's profile. The system also needs it and its packages among its dependencies.
+    pub fn user_profile(&self, name: &str, packages: &[&str]) {
+        let packages: Vec<PathBuf> = packages.iter().map(|name| self.store_path(name)).collect();
+        write_lines(
+            &self.answers(&self.store_path(name), "references"),
+            &packages,
+        );
+    }
+
     pub fn store_path(&self, name: &str) -> PathBuf {
         let mut hasher = DefaultHasher::new();
         name.hash(&mut hasher);
