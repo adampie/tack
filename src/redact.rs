@@ -50,17 +50,18 @@ pub fn redact(file: &str, lines: &[String]) -> Vec<String> {
     if is_secret_file(file) {
         return lines.iter().map(|_| HIDDEN.to_owned()).collect();
     }
-    let lines = &pieces::hide_pieces(lines);
-    let text = Text::read(lines);
+    let lines: Vec<String> = lines
+        .iter()
+        // Some editors start a file with a mark that nobody sees.
+        .map(|line| line.strip_prefix('\u{feff}').unwrap_or(line).to_owned())
+        .collect();
+    let lines = commands::hide_all(&pieces::hide_pieces(&lines));
+    let text = Text::read(&lines);
     let mut redactor = Redactor::default();
     lines
         .iter()
         .enumerate()
-        .map(|(at, line)| {
-            // Some editors start a file with a mark that nobody sees.
-            let line = line.strip_prefix('\u{feff}').unwrap_or(line);
-            redactor.redact(line, text.named.contains(&at), &text)
-        })
+        .map(|(at, line)| redactor.redact(line, text.named.contains(&at), &text))
         .collect()
 }
 
@@ -77,7 +78,6 @@ struct Text<'a> {
 
 impl<'a> Text<'a> {
     fn read(lines: &'a [String]) -> Self {
-        let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
         let mut named = BTreeSet::new();
         for (at, line) in lines.iter().enumerate() {
             if names_a_value(line) && names::has_any(line) {
@@ -92,15 +92,12 @@ impl<'a> Text<'a> {
             single_words: lines
                 .iter()
                 .map(|line| line.trim())
-                .filter(|line| !line.is_empty() && line.chars().all(is_word))
+                .filter(|line| !line.is_empty() && !line.contains(char::is_whitespace))
                 .collect(),
             is_kubernetes_secret: lines.iter().any(|line| {
-                let is_quote = |c: char| matches!(c, '"' | '\'' | ' ' | ',');
-                let mut parts = line.split(':').map(|part| part.trim_matches(is_quote));
-                parts.any(|part| part == "kind")
-                    && line
-                        .split([':', ',', '}'])
-                        .any(|part| part.trim_matches(is_quote) == "Secret")
+                let text = line.replace(['"', '\'', ' '], "").replace('=', ":");
+                text.split([',', '{', '}', ';', '#'])
+                    .any(|part| part.trim_start_matches('-') == "kind:Secret")
             }),
         }
     }
@@ -112,7 +109,11 @@ fn values_before(lines: &[String], at: usize) -> impl Iterator<Item = usize> {
     let is_first = |line: &str| line.trim_start().starts_with("- ");
     let is_end = move |line: &str| {
         let text = line.trim();
-        key_indent(line) < indent || text.starts_with(['{', '}', '[', ']']) || text == "<dict>"
+        // A bracket that closes can end what is nested in the same block.
+        let is_nested = indent > 0 && key_indent(line) == indent && text.starts_with(['}', ']']);
+        key_indent(line) < indent
+            || (text.starts_with(['{', '}', '[', ']']) && !is_nested)
+            || text == "<dict>"
     };
     let mut is_done = is_first(&lines[at]);
     (at.saturating_sub(MAX_LOOK_BACK)..at)
@@ -225,7 +226,7 @@ impl Redactor {
         if is_sensitive_section {
             return hide_shapes(line);
         }
-        let line = commands::hide(&hide_after_scheme(&hide_url_secrets(line)));
+        let line = hide_after_scheme(&hide_url_secrets(line));
         let (shown, still_open) = hide_named_value(&line, context, text_context);
         self.open.extend(still_open);
         hide_random_words(&shown)
@@ -265,7 +266,7 @@ fn key_block_end(line: &str) -> Option<&'static str> {
     if starts_key && (line.contains("PRIVATE KEY") || line.contains("Static key")) {
         return Some("END ");
     }
-    if line.starts_with("Private-Lines:") {
+    if line.trim_start().starts_with("Private-Lines:") {
         return Some("Private-MAC");
     }
     // OpenVPN has its files inside its settings.
@@ -309,18 +310,25 @@ fn comment_marker(text: &str) -> Option<&'static str> {
 }
 
 /// What ends the text that a shell script starts with, for example, `<<'EOF'`.
-fn heredoc_end(line: &str, text: &Text) -> Option<String> {
+fn heredoc_end(line: &str, text: &Text) -> Option<(String, usize)> {
     let (_, rest) = line.split_once("<<")?;
     let rest = rest.trim_start_matches(['-', '~']).trim_start();
     let word = rest.trim_start_matches(['"', '\'', '\\']);
     let end = word
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .find(|c: char| c.is_whitespace() || "\"'|;&<>()".contains(c))
         .unwrap_or(word.len());
     let word = &word[..end];
     // Without an end, it is more often a shift, as in `1 << bits`. The end can be missing too.
     let is_quoted = rest.starts_with(['"', '\'']) && line.contains("cat");
     let is_marker = word.starts_with("EOF") || is_quoted || text.single_words.contains(word);
-    (!word.is_empty() && is_marker).then(|| word.to_owned())
+    // Only `<<-` and `<<~` allow the end to be indented further than the command.
+    let is_indented = line.contains("<<-") || line.contains("<<~");
+    let indent = if is_indented {
+        usize::MAX
+    } else {
+        indent(line).len()
+    };
+    (!word.is_empty() && is_marker).then(|| (word.to_owned(), indent))
 }
 
 /// Such as `[database]` in an INI file and `[servers."a.b"]` in TOML. What follows belongs to it
@@ -329,8 +337,17 @@ fn is_section_header(line: &str) -> bool {
     let line = line.trim();
     let end = line.rfind(']').map_or(0, |at| at + 1);
     let is_comment = |text: &str| text.is_empty() || text.starts_with(['#', ';']);
+    // A name in quotes can hold anything, but then the brackets are one before and one after it.
+    let name = line[..end].trim_matches(['[', ']', ' ']);
+    let is_quoted = name.ends_with('"')
+        && name.matches('"').count() == 2
+        && name.starts_with(|c: char| c.is_alphanumeric());
+    if is_quoted && line.starts_with('[') && is_comment(line[end..].trim_start()) {
+        return true;
+    }
     let has_quotes = line[..end].contains(['"', '\'']);
     line.starts_with('[')
+        && !line.contains('$')
         && is_comment(line[end..].trim_start())
         && !line[..end].trim_matches(['[', ']']).contains(|c: char| {
             matches!(c, '=' | '{') || (has_quotes && matches!(c, ',' | '[' | ']'))
@@ -349,8 +366,8 @@ fn section_name(line: &str) -> &str {
 struct OpenValue {
     /// How far the name is indented. Everything deeper belongs to the value.
     indent: usize,
-    /// The line that ends the value, after `<<EOF` in a shell script.
-    end: Option<String>,
+    /// The line that ends the value, after `<<EOF` in a shell script, and how far it can be indented.
+    end: Option<(String, usize)>,
     nesting: Nesting,
     /// It is `None` when the file is not XML.
     tags: Option<Tags>,
@@ -391,8 +408,8 @@ impl OpenValue {
     fn takes(&mut self, line: &str, context: &Text) -> bool {
         let text = line.trim();
         let depth = indent(line).len();
-        if let Some(end) = &self.end {
-            if text == end {
+        if let Some((end, indent)) = &self.end {
+            if text == end && depth <= *indent {
                 self.end = None;
             }
             return true;
@@ -442,6 +459,8 @@ impl OpenValue {
 enum Next {
     /// A string in quotes, as after `password` in SQL and Lisp.
     String,
+    /// Only what to use without the first value, such as `|| "hunter2"`.
+    Fallback,
     /// Any single value, as after `password =`.
     Value,
 }
@@ -451,6 +470,12 @@ fn is_lone_value(text: &str, next: Next) -> bool {
     const CODE: &[&str] = &[
         "fi", "done", "else", "exit", "return", "end", "esac", "then", "do", "EOF",
     ];
+    if next == Next::Fallback {
+        return ["||", "??", "//", "or "]
+            .iter()
+            .any(|sign| text.starts_with(sign))
+            && text.contains(['"', '\'']);
+    }
     let is_string = ['"', '\''].iter().any(|quote| {
         text.strip_prefix(*quote)
             .and_then(|text| text.split_once(*quote))
@@ -529,6 +554,7 @@ fn hide_named_value(
     let unchanged = || (line.to_owned(), None);
     let mut from = 0;
     let mut passed = 0;
+    let mut fallback_next = false;
     while let Some(name) = names::find(line, from, context) {
         passed += 1;
         if passed > names::MAX_MENTIONS {
@@ -561,7 +587,9 @@ fn hide_named_value(
         }
 
         let separators = |c: char| c.is_whitespace() || matches!(c, ':' | '=' | '"' | '\'' | '\\');
-        let value = after.trim_start_matches(|c| separators(c) || matches!(c, ']' | '}' | '`'));
+        let value = after
+            .trim_start_matches(['"', '\'', ']', '}', '`'])
+            .trim_start_matches(separators);
         let value_start = line.len() - value.len();
         let value_text = value.trim_end_matches(|c: char| separators(c) || matches!(c, ',' | ';'));
 
@@ -572,7 +600,9 @@ fn hide_named_value(
         open.not_started = is_rest_of_name(after.trim_end_matches(separators));
         let is_yaml_block = value_text.starts_with(['|', '>']) && value_text.len() <= 3;
         let is_block = matches!(value_text, "{" | "[" | "(") || is_yaml_block;
-        if name.kind == Kind::Single && (value_text.is_empty() || is_block) {
+        // Such as `"auth": {`, which is more often about the way to sign in.
+        let is_auth = name.kind == Kind::Single && name_text.to_ascii_lowercase().ends_with("auth");
+        if is_auth && (value_text.is_empty() || matches!(value_text, "{" | "[")) {
             from = name.end;
             continue;
         }
@@ -627,9 +657,12 @@ fn hide_named_value(
             &line[..name.start],
             &line[name.start..value_start],
             value_text,
-        ) || (!open.is_open() && is_harmless(value_text))
-        {
+        ) {
             return unchanged();
+        }
+        if !open.is_open() && is_harmless(value_text) {
+            fallback_next = true;
+            break;
         }
         let ends_value = |c: char| {
             matches!(
@@ -638,12 +671,41 @@ fn hide_named_value(
             )
         };
         let next = rest.trim_start();
+        let is_argument = is_flag || line[..name.end].contains(" -") || line.contains(" --");
         let is_whole = next.is_empty()
             || value[argument.len()..].starts_with(ends_value)
             || next.starts_with(ends_value)
-            || next.starts_with('-')
+            || (next.starts_with('-') && is_argument)
             || is_flag;
-        if is_whole && is_harmless(argument) {
+        // Such as `"$TOKEN"hunter2` and `no;hunter2`.
+        let is_glued = rest.starts_with(|c: char| c.is_alphanumeric())
+            && !value[argument.len()..].starts_with(',');
+        // Such as `process.env.TOKEN || "hunter2"`.
+        let fallback = value[argument.len()..].trim_start_matches(['"', '\'', ')', ']', '}', ' ']);
+        let has_fallback = ["||", "??", "//", "or ", "?:"]
+            .iter()
+            .any(|sign| fallback.starts_with(sign));
+        let is_whole = is_whole && !is_glued && !has_fallback;
+        if has_fallback && is_harmless(argument) {
+            let start = line.len() - fallback.len();
+            let literal = fallback.trim_start_matches(|c: char| "|?/:or \"'".contains(c));
+            open.next_line = literal.is_empty();
+            if literal.is_empty() {
+                return (line.to_owned(), Some(open));
+            }
+            return (format!("{}{HIDDEN}", &line[..start]), Some(open));
+        }
+        // Such as `TOKEN_URL=https://example.org/token`.
+        let is_link = ["url", "uri", "endpoint"]
+            .iter()
+            .any(|end| name_text.to_ascii_lowercase().ends_with(end))
+            && ["https://", "http://"]
+                .iter()
+                .any(|start| argument.starts_with(start))
+            && !argument.contains(['?', '@', '(']);
+        if is_whole && (is_harmless(argument) || is_link) {
+            // The value to use without it can be on the next line.
+            fallback_next = next.is_empty() || next == "\\";
             from = value_start + length;
             continue;
         }
@@ -655,7 +717,16 @@ fn hide_named_value(
     let mut words = line.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '>'));
     let end = heredoc_end(line, text_context).filter(|_| {
         words.any(|word| word.contains(['/', '.', '$', '_']) && names::is_sensitive(word))
+            || commands::is_read(line)
     });
+    if fallback_next && end.is_none() {
+        let open = OpenValue {
+            indent: usize::MAX,
+            maybe_next: Some(Next::Fallback),
+            ..OpenValue::default()
+        };
+        return (line.to_owned(), Some(open));
+    }
     let open = end.map(|end| OpenValue {
         indent: usize::MAX,
         end: Some(end),
@@ -763,6 +834,13 @@ fn names_a_value(line: &str) -> bool {
 fn names_a_value_inside(line: &str) -> bool {
     line.match_indices(['{', ',', ' ', ';']).any(|(at, _)| {
         let text = line[at + 1..].trim_start_matches([' ', '"', '\'']);
+        // Such as `put-parameter --name /app/token --value hunter2`.
+        if let Some(name) = text.strip_prefix("--name ") {
+            return name
+                .split_whitespace()
+                .next()
+                .is_some_and(names::is_sensitive);
+        }
         is_name_field(text) && {
             let end = text.find([',', ';', '}']).unwrap_or(text.len());
             names::has_sensitive_value(&text[..end])

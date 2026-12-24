@@ -132,6 +132,13 @@ const OTHER_PASS: &[&str] = &[
     "singlepass",
     "oldpwd",
 ];
+/// What can come after the part that says what a name holds, as in `client-key-data`, `seed_phrase`
+/// and `DB_PASS_RO`.
+const PARTS_AFTER: &[&str] = &[
+    "data", "base", "hash", "hex", "b64", "base64", "phrase", "code", "ro", "rw", "value",
+    "string", "text", "plain", "prod", "dev", "staging", "test",
+];
+
 /// What comes before `_pass` in nginx, where it names a server.
 const NGINX_PASS: &[&str] = &[
     "proxy",
@@ -220,16 +227,11 @@ const OTHER_KEYS: &[&str] = &[
     "has",
     "get",
     "set",
-    "new",
-    "old",
     "the",
     "last",
     "first",
     "certificate",
     "cert",
-    "ssl",
-    "tls",
-    "ssh",
     "extended",
     "translation",
     "i18n",
@@ -329,7 +331,7 @@ fn find_word(line: &str, lower: &str, from: usize) -> Option<Name> {
         .filter(|start| STARTS.contains(&lower.as_bytes()[*start]))
         .find_map(at_start)
         .map(|(start, end)| {
-            let is_name = |c: char| c.is_ascii_alphabetic() || c == '_' || c == '-';
+            let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
             let rest = &line[end..];
             let length = rest.find(|c: char| !is_name(c)).unwrap_or(rest.len());
             Name {
@@ -357,9 +359,15 @@ fn find_identifier(line: &str, lower: &str, range: Range<usize>, context: Contex
         let in_query = line[..start].ends_with(['?', '&']);
         let assigned = is_assigned(line, end) || (is_flag && is_flag_value(&line[end..]));
 
-        let has_word = SHORT_WORDS
-            .iter()
-            .any(|word| lower[start + dashes..end].contains(word));
+        // Shells keep the current folder in `PWD`.
+        let is_folder = matches!(name, "PWD" | "OLDPWD")
+            && !line[end..]
+                .strip_prefix('=')
+                .is_some_and(|value| value.starts_with(|c: char| c.is_alphanumeric()));
+        let has_word = !is_folder
+            && SHORT_WORDS
+                .iter()
+                .any(|word| lower[start + dashes..end].contains(word));
         let kind =
             match has_word.then(|| kind_of(name)).flatten() {
                 Some((kind, is_vague)) => {
@@ -367,14 +375,16 @@ fn find_identifier(line: &str, lower: &str, range: Range<usize>, context: Contex
                     let is_upper = !name.contains(|c: char| c.is_ascii_lowercase());
                     let is_variable = is_upper && name.contains('_');
                     let is_clear = !is_vague || is_flag || in_query || (is_upper && assigned);
-                    let is_setting = kind == Kind::Secret && is_directive(line, start, end);
+                    let is_setting =
+                        (kind == Kind::Secret || !is_vague) && is_directive(line, start, end);
                     (is_clear && (assigned || is_setting || is_variable))
                         .then_some(if is_variable { Kind::Secret } else { kind })
                 }
                 None => {
                     let lower = &lower[start + dashes..end];
                     let holds_secret = context.is_named && lower.starts_with("value")
-                        || context.is_kubernetes_secret && matches!(lower, "data" | "stringdata");
+                        || context.is_kubernetes_secret
+                            && matches!(lower, "data" | "stringdata" | "binarydata");
                     (holds_secret && assigned).then_some(Kind::Secret)
                 }
             };
@@ -391,13 +401,19 @@ fn find_identifier(line: &str, lower: &str, range: Range<usize>, context: Contex
 
 /// What a name holds by its last part, and whether the name is too vague to count by itself.
 fn kind_of(name: &str) -> Option<(Kind, bool)> {
+    let is_upper = !name.contains(|c: char| c.is_ascii_lowercase());
     let parts = parts(name);
+    // `key_hex` says more than `key`, but `key_data` can be about a keyboard.
+    let says_more = matches!(
+        parts.last().map(String::as_str),
+        Some("hash" | "hex" | "b64" | "base64" | "phrase" | "ro" | "rw")
+    ) && parts.len() > 1;
     let mut parts = parts.as_slice();
     // Such as `wep_key0`, `client-key-data` and `otp_key_base`.
     while let [before @ .., last] = parts
         && !before.is_empty()
-        && (last.bytes().all(|byte| byte.is_ascii_digit())
-            || matches!(last.as_str(), "data" | "base"))
+        && !(last == "code" && before.last().is_some_and(|part| part == "key"))
+        && (last.bytes().all(|byte| byte.is_ascii_digit()) || PARTS_AFTER.contains(&last.as_str()))
     {
         parts = before;
     }
@@ -406,12 +422,16 @@ fn kind_of(name: &str) -> Option<(Kind, bool)> {
     let previous = before.last().map(String::as_str);
     let is_in = |words: &[&str]| previous.is_some_and(|previous| words.contains(&previous));
     match last {
-        "pass" if is_in(NGINX_PASS) => None,
+        "pass" if is_in(NGINX_PASS) && name.contains('_') && !is_upper => None,
         "pass" | "pw" | "pwd" | "pswd" | "cred" | "masterauth" => Some((Kind::Secret, false)),
-        "key" => (!is_in(OTHER_KEYS)).then_some((Kind::Single, before.is_empty())),
+        "key" | "keys" => (!is_in(OTHER_KEYS) && (last == "key" || !before.is_empty()))
+            .then_some((Kind::Single, before.is_empty() && !says_more)),
         "auth" | "jwt" | "pin" | "community" | "otp" | "totp" => Some((Kind::Single, false)),
         "seed" if previous == Some("random") => None,
-        "pat" | "salt" | "seed" | "sig" | "signature" => Some((Kind::Single, before.is_empty())),
+        "sig" | "signature" => Some((Kind::Single, true)),
+        "pat" | "salt" | "seed" => Some((Kind::Single, before.is_empty() && !says_more)),
+        "appkey" | "joinkey" | "awskey" | "licensekey" | "clientkey" | "cryptkey" | "jwtkey"
+        | "sslkey" => Some((Kind::Single, false)),
         _ if OTHER_PASS.contains(&last) => None,
         _ if ["pass", "pw", "pwd"].iter().any(|end| last.ends_with(end)) => {
             Some((Kind::Secret, false))
@@ -445,8 +465,12 @@ fn parts(name: &str) -> Vec<String> {
 /// Whether a value follows the name that ends at `end`, as in `"name": …`, `name=…` and
 /// `<name>…`.
 fn is_assigned(line: &str, end: usize) -> bool {
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     let after = &line[end..];
     if after.starts_with("</key>") || after.starts_with("</string>") {
+        return true;
+    }
+    if after.starts_with(['>', ' ']) && line[..end].trim_end_matches(is_name).ends_with('<') {
         return true;
     }
     if after.starts_with('>')
@@ -482,7 +506,12 @@ fn is_directive(line: &str, start: usize, end: usize) -> bool {
     if !after.starts_with([' ', '\t']) {
         return false;
     }
-    let value = after.trim();
+    let is_quoted = after.trim_start().starts_with('"');
+    if !is_quoted && !line[..start].trim().is_empty() && !line.trim_start().starts_with(['s', 't'])
+    {
+        return false;
+    }
+    let value = after.split(" #").next().unwrap_or(after).trim();
     let mut before = line[..start].split_whitespace();
     let is_first = match before.next() {
         Some("set" | "setenv" | "typeset") => before.all(|word| word.starts_with('-')),
@@ -504,7 +533,8 @@ fn end_of_mention(line: &str, name: Name) -> Option<usize> {
         .map_or(line.len(), |length| name.end + length);
     let word = &line[start..end];
     if is_variable_mention(line, name)
-        || (line[name.start..name.end].ends_with("-stdin") && !line[name.end..].starts_with('%'))
+        || (line[name.start..name.end].ends_with("-stdin")
+            && !line[name.end..].starts_with(['%', '=']))
     {
         return Some(name.end);
     }
@@ -513,7 +543,7 @@ fn end_of_mention(line: &str, name: Name) -> Option<usize> {
         return None;
     }
     let units = [".service", ".socket", ".timer", ".mount", ".target"];
-    if units.iter().any(|unit| word.ends_with(unit)) {
+    if units.iter().any(|unit| word.ends_with(unit)) && !line[end..].starts_with('=') {
         return Some(end);
     }
     let is_url = word.contains("://");
@@ -521,7 +551,18 @@ fn end_of_mention(line: &str, name: Name) -> Option<usize> {
     // `"/run/secrets": {` is a name, and `/run/secrets/a:x` can be one.
     let is_name = is_assigned(line, end) && !line[end..].starts_with("</");
     let is_named = is_name || word.contains(':');
-    (is_path && !is_named).then_some(end)
+    let is_name_field = line[..start].ends_with("--name ");
+    (is_path && !is_named && !is_name_field && !has_last_word(&line[end..])).then_some(end)
+}
+
+/// Whether one word is all that follows a path, as in `etcdctl put /app/token hunter2`. Another path,
+/// a flag or a number is more often about the file.
+fn has_last_word(after: &str) -> bool {
+    let word = after.trim_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\''));
+    after.contains(' ')
+        && !word.is_empty()
+        && !word.contains(|c: char| c.is_whitespace() || matches!(c, '/' | '$'))
+        && !word.starts_with(|c: char| c.is_ascii_digit() || "-|&;<>(){}[],=#.".contains(c))
 }
 
 /// Whether a name field such as `name=` holds a sensitive name.
@@ -545,7 +586,7 @@ fn is_variable_mention(line: &str, name: Name) -> bool {
     }
     let next = rest.trim_start_matches(['"', '\'', '}', ' ']);
     // Such as `my ($user, $token) = …`, and `[ "$token" = a ] || [ "$1" = "b" ]`.
-    let is_assigned_later = [") =", "= \"", "= '"]
+    let is_assigned_later = [") =", " = ", " == ", " != ", "= \"", "grep ", " in "]
         .iter()
         .any(|sign| rest.contains(sign));
     if is_assigned_later {
@@ -572,7 +613,7 @@ mod tests {
             assert_eq!(found.map(|name| name.start), Some(2), "{word}");
         }
         for word in SHORT_WORDS {
-            let found = find(&format!("x_{word}=a"), 0, Context::default());
+            let found = find(&format!("?x&{word}=a"), 0, Context::default());
             assert!(found.is_some(), "{word}");
         }
     }
