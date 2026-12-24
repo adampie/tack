@@ -33,11 +33,16 @@ jobs:
       matrix:
         # Commits are fixed, so a new failure comes from tack and not from someone's new config.
         include:
-          # NixOS with Home Manager, small.
-          - repo: dustinlyons/nixos-config
-            host: x86_64-linux
-            old: 0347168b0ce80d6eaf4e0a6d3fda5651ea5d7656
-            new: f6d0b70b6773bcbfa3310a9387d37d7b4f807446
+          # NixOS, small.
+          - repo: ironicbadger/nix-config
+            host: forgejo
+            old: 75bff4762fa1ec878ba94d8f75704a323d034b6e
+            new: ad9b315379301c4992d2531710050cb64881e84b
+            runner: ubuntu-latest
+          - repo: LongerHV/nixos-configuration
+            host: isildur
+            old: 640353cecb7a588c6d4aadfa3c5268392b486788
+            new: c8176cf8ce86eaebcd6424ad7954ef9b747deb1f
             runner: ubuntu-latest
           # NixOS servers.
           - repo: nix-community/infra
@@ -67,21 +72,21 @@ jobs:
             new: ebdc6f4674eff723452f593b0437aea8d972db6a
             runner: ubuntu-latest
           # nix-darwin, small.
-          - repo: dustinlyons/nixos-config
-            host: macbook
-            old: 0347168b0ce80d6eaf4e0a6d3fda5651ea5d7656
-            new: f6d0b70b6773bcbfa3310a9387d37d7b4f807446
+          - repo: ironicbadger/nix-config
+            host: nauvis
+            old: 75bff4762fa1ec878ba94d8f75704a323d034b6e
+            new: ad9b315379301c4992d2531710050cb64881e84b
             runner: macos-latest
           - repo: NixOS/infra
             host: crunchy-frog
-            old: c5cd60b8664ce338728c4f68aa8a2ede1bcd2a6d
+            old: 731226916c0dd405cfaf92b97c2c1ba855f464e0
             new: 62c67c2eb2ba57ea4a91cba60fbc8892a31424ac
             runner: macos-latest
           # nix-darwin with Home Manager, larger.
-          - repo: wimpysworld/nix-config
-            host: traya
-            old: 8dfe7b3896407ab680c88bc45630f398efc8a689
-            new: d35ebbe808b434ffb71404f3d64e7a54dff71415
+          - repo: lovesegfault/nix-config
+            host: poincare
+            old: 3ad5c3e81b5b6db80ebf0ccc1f57687ba2269953
+            new: 7484627f5c26496de17114d5dbcef94ef2e9779c
             runner: macos-latest
           - repo: AlexNabokikh/nix-config
             host: PL-OLX-KCGXHGK3PY
