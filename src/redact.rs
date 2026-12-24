@@ -10,6 +10,8 @@ mod commands;
 mod names;
 #[path = "redact/nesting.rs"]
 mod nesting;
+#[path = "redact/pieces.rs"]
+mod pieces;
 #[path = "redact/shapes.rs"]
 mod shapes;
 #[path = "redact/values.rs"]
@@ -48,6 +50,7 @@ pub fn redact(file: &str, lines: &[String]) -> Vec<String> {
     if is_secret_file(file) {
         return lines.iter().map(|_| HIDDEN.to_owned()).collect();
     }
+    let lines = &pieces::hide_pieces(lines);
     let text = Text::read(lines);
     let mut redactor = Redactor::default();
     lines
