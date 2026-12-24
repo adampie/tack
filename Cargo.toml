@@ -1,0 +1,8 @@
+[package]
+name = "tack"
+version = "0.1.0"
+edition = "2024"
+description = "Show what a Nix flake change does to the live system"
+license = "MIT"
+repository = "https://github.com/adampie/tack"
+publish = false
