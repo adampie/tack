@@ -1,6 +1,8 @@
 mod support;
 
 use std::os::unix::fs::symlink;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use support::{Fixture, tack};
 
@@ -430,6 +432,35 @@ fn files_that_share_a_name_are_not_paired_by_guessing() {
         shown.contains("several share this name, contents not compared"),
         "{shown}"
     );
+}
+
+#[test]
+fn many_large_files_that_share_a_name_are_compared_quickly() {
+    let fixture = Fixture::new();
+    let names = |side: &str| -> Vec<String> {
+        (0..60)
+            .map(|number| format!("source#{side}{number}"))
+            .collect()
+    };
+    let (old, new) = (names("old"), names("new"));
+    for name in old.iter().chain(&new) {
+        let text: String = (0..2000)
+            .map(|line| format!("{name} has setting {line}\n"))
+            .collect();
+        fixture.store_file(name, &text);
+    }
+    let paths = |names: &[String]| -> PathBuf {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        fixture.system(names[0], &[], &names)
+    };
+    let (old, new) = (paths(&old), paths(&new));
+
+    let started = Instant::now();
+    let shown = fixture.compare(&old, &new).success();
+
+    assert!(shown.contains("x60 # rebuilt, several share"), "{shown}");
+    // Diffing every pair took minutes.
+    assert!(started.elapsed() < Duration::from_secs(20));
 }
 
 #[test]

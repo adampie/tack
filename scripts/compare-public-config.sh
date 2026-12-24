@@ -37,7 +37,7 @@ if [ "$(nix config show sandbox)" != true ]; then
 fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-cargo build --quiet --locked
+cargo build --quiet --locked --release
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -64,7 +64,7 @@ build "$new" "$work/new"
 compare() {
   local name=$1
   shift
-  if ! target/debug/tack plan "$@" </dev/null >"$work/$name" 2>"$work/$name.log"; then
+  if ! target/release/tack plan "$@" </dev/null >"$work/$name" 2>"$work/$name.log"; then
     echo "tack failed." >&2
     [ -z "${TACK_SHOW_DETAILS:-}" ] || cat "$work/$name.log" >&2
     exit 1

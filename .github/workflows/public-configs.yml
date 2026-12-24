@@ -45,11 +45,6 @@ jobs:
             new: c8176cf8ce86eaebcd6424ad7954ef9b747deb1f
             runner: ubuntu-latest
           # NixOS servers.
-          - repo: nix-community/infra
-            host: web01
-            old: c7d60e86404d56121951a96aa69738d03e69e9b1
-            new: f9cc6ffc8aab1aaad55624ad64deda8f1f87e37d
-            runner: ubuntu-latest
           - repo: NixOS/infra
             host: caliban
             old: c5cd60b8664ce338728c4f68aa8a2ede1bcd2a6d
