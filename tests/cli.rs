@@ -461,6 +461,38 @@ fn applying_anything_but_one_system_is_an_error() {
 }
 
 #[test]
+fn an_update_changes_the_lock_file_of_the_flake_in_this_folder() {
+    let fixture = Fixture::new();
+    let folder = fixture.flake_folder();
+
+    let shown = fixture.update(&folder).success();
+
+    assert!(shown.contains("flake.lock is up to date"), "{shown}");
+    let lock_file = std::fs::read_to_string(folder.join("flake.lock")).unwrap();
+    assert_eq!(lock_file, "updated\n");
+}
+
+#[test]
+fn an_update_that_fails_is_an_error() {
+    let fixture = Fixture::new();
+    let folder = fixture.flake_folder();
+    fixture.fail_update();
+
+    let error = fixture.update(&folder).failure();
+
+    assert!(error.contains("the update is broken"), "{error}");
+    assert!(error.contains("cannot update flake.lock"), "{error}");
+}
+
+#[test]
+fn updating_with_an_argument_is_an_error() {
+    for argument in [".#my-host", "nixpkgs", "--help"] {
+        let error = tack().args(&["update", argument]).run_to_end().failure();
+        assert!(error.contains("update takes no arguments"), "{error}");
+    }
+}
+
+#[test]
 fn packages_of_users_have_their_own_section() {
     let fixture = Fixture::new();
     fixture.user_profile("home-manager-path#old", &["bat-1.0", "fd-1.0"]);

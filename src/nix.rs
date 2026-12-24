@@ -172,6 +172,25 @@ pub fn build(installable: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// Updates every input in the `flake.lock` of the flake in the current folder. It builds nothing.
+pub fn update_lock_file() -> Result<(), String> {
+    let status = Command::new("nix")
+        .args([
+            "flake",
+            "update",
+            "--extra-experimental-features",
+            "nix-command flakes",
+        ])
+        // Nix lists the inputs it changed on stderr, so let it show them itself.
+        .stdout(Stdio::null())
+        .status()
+        .map_err(|error| format!("cannot run nix: {error}"))?;
+    if !status.success() {
+        return Err(format!("cannot update flake.lock ({status})"));
+    }
+    Ok(())
+}
+
 impl System {
     /// The store folder with a slash at the end, such as `/nix/store/`.
     pub fn store(&self) -> &str {
