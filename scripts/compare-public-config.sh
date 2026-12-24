@@ -68,7 +68,7 @@ build() {
 }
 report_progress &
 progress=$!
-trap 'kill "$progress" 2>/dev/null; rm -rf "$work"' EXIT
+trap 'kill "$progress" 2>/dev/null || true; rm -rf "$work"' EXIT
 build "$old" "$work/old"
 build "$new" "$work/new"
 echo "Both are built after $SECONDS seconds."
