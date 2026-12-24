@@ -87,8 +87,10 @@ compare() {
 TIMEFORMAT="tack took %R seconds, %U of them computing."
 time compare plan "$work/old" "$work/new"
 time compare plan "$work/old" "$work/new"
-manual=$(awk '/^      ~ "nixos-manual-html"/ {inside = 1} inside {lines++} /^        }/ {inside = 0} END {print lines + 0}' "$work/plan")
-echo "The plan has $(wc -l <"$work/plan") lines, and $manual are changes to the NixOS manual."
+echo "The plan has $(wc -l <"$work/plan" | tr -d ' ') lines."
+# Manuals and lists of options can swamp a plan. Their names come from NixOS and nix-darwin.
+awk '/^      ~ "/ {name = $2} name ~ /manual|options|manpage/ {lines[name]++}
+  END {for (name in lines) if (lines[name] > 100) print "  " lines[name] " of them are in " name}' "$work/plan"
 compare back "$work/new" "$work/old"
 compare same "$work/new" "$work/new"
 compare flake "github:$repo/$old#$host" "github:$repo/$new#$host"

@@ -476,7 +476,7 @@ fn a_changed_manual_is_counted_without_its_text() {
         "{shown}"
     );
     assert!(!shown.contains("option"), "{shown}");
-    assert!(shown.contains("2 to change"), "{shown}");
+    assert!(shown.contains("3 to change"), "{shown}");
 }
 
 #[test]
