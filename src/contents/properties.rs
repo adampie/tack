@@ -38,6 +38,8 @@ const SENSITIVE_NAMES: &[&str] = &[
     "apiKey_1",
     "DB_PASS",
     "pre_shared_key",
+    "rootpw",
+    "smtpPass",
 ];
 /// Text that looks like the end or the start of something else.
 const DISTRACTIONS: &[&str] = &["", "", " }", " ]", " {", ",", " # x", "'s", " \" ", " \\"];
@@ -810,5 +812,15 @@ proptest! {
         let mut new = old.clone();
         new.insert(at.index(old.len()), damage);
         prop_assert!(compare_bytes(old.as_bytes(), new.as_bytes()).is_some());
+    }
+}
+
+#[test]
+fn the_same_bytes_are_never_a_change() {
+    // The first system is at this path, and the second one does not have it.
+    let path = format!("/nix/store/{}-s", "8".repeat(32));
+    for end in [&b""[..], b"\xff"] {
+        let bytes = [path.as_bytes(), end].concat();
+        assert_eq!(compare_bytes(&bytes, &bytes), None);
     }
 }
