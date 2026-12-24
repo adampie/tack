@@ -404,7 +404,8 @@ fn parse_extra(text: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
             heading = Some(what.trim_end_matches(':').to_owned());
             continue;
         }
-        let heading = heading.clone().ok_or_else(|| {
+        let is_known = !line.starts_with("Would ");
+        let heading = heading.clone().filter(|_| is_known).ok_or_else(|| {
             format!(
                 "tack does not know what Homebrew means by {:?}",
                 line.trim()

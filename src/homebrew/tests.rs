@@ -491,7 +491,8 @@ fn a_failure_of_homebrew_is_never_no_change() {
         if fails {
             fixture.answer(&format!("{broken}.fail"), "");
         } else {
-            fixture.answer("extra", "Something new:\nx\n");
+            let new = "Would uninstall casks:\nx\nWould do something new:\ny\n";
+            fixture.answer("extra", new);
         }
 
         let plan = fixture.plan();
