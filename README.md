@@ -37,10 +37,14 @@ tack runs on Apple silicon Macs, and on Linux with an x86-64 or ARM processor.
 
 | Command | What it does |
 | --- | --- |
+| `tack update` | Updates every input in this folder's `flake.lock` |
 | `tack .#my-host` | Compares the running system with your flake |
 | `tack apply .#my-host` | Shows the same plan, then asks before switching to it |
 | `tack ./result` | Compares the running system with one you have already built |
 | `tack ./old ./new` | Compares any two systems |
+
+A typical update is `tack update`, then `tack .#my-host` to see what it brings, then
+`tack apply .#my-host`.
 
 `tack apply` is the only command that changes your running system. It switches only if you type
 `yes`, and may ask for your password.

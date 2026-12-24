@@ -2,8 +2,9 @@ Run `scripts/check.sh` before calling work finished. It runs what CI runs. Proje
 repo's hooks and deny rules, so nothing else checks their work before CI does.
 
 Only `tack apply` may change a system: it shows the plan, asks for a yes, then activates exactly the
-system it compared. Its code stays in `src/apply.rs`, and everything else in tack only reads. tack never
-rolls back or garbage-collects. `scripts/check.sh` rejects the common commands for these elsewhere.
+system it compared. Its code stays in `src/apply.rs`. `tack update` writes only `flake.lock`, and
+everything else in tack only reads. tack never rolls back or garbage-collects. `scripts/check.sh`
+rejects the common commands for these elsewhere.
 
 A session working on tack may not switch, activate, roll back or garbage-collect a Nix system, and may
 not run `tack apply`, because people run it against the machine they are using.

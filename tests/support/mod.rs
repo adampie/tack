@@ -145,6 +145,20 @@ impl Fixture {
         fs::write(self.root.join("answers/built.fail"), "").unwrap();
     }
 
+    pub fn fail_update(&self) {
+        fs::write(self.root.join("answers/update.fail"), "").unwrap();
+    }
+
+    /// Runs `tack update` in `folder`.
+    pub fn update(&self, folder: &Path) -> Outcome {
+        let mut tack = tack();
+        tack.0
+            .current_dir(folder)
+            .env("PATH", self.root.join("bin"))
+            .arg("update");
+        tack.run_to_end()
+    }
+
     pub fn flake_folder(&self) -> PathBuf {
         let folder = self.root.join("flake");
         fs::create_dir(&folder).unwrap();
