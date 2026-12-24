@@ -1,5 +1,7 @@
 mod support;
 
+use std::os::unix::fs::symlink;
+
 use support::{Fixture, tack};
 
 #[test]
@@ -663,4 +665,98 @@ fn a_secret_nested_under_a_sensitive_key_is_hidden() {
     assert!(shown.contains("-     (sensitive value)"), "{shown}");
     assert!(shown.contains("+     (sensitive value)"), "{shown}");
     assert!(!shown.contains("hunter"), "{shown}");
+}
+
+#[test]
+fn a_script_that_switches_between_rebuilt_versions_is_shown() {
+    let fixture = Fixture::new();
+    let script = |tool| format!("exec {}/bin/tool\n", fixture.store_path(tool).display());
+    fixture.store_file("start#old", &script("tool-1.0#old"));
+    fixture.store_file("start#new", &script("tool-2.0#new"));
+    let old = ["start#old", "tool-1.0#old", "tool-2.0#old"];
+    let new = ["start#new", "tool-1.0#new", "tool-2.0#new"];
+    let old = fixture.system("old", &[], &old);
+    let new = fixture.system("new", &[], &new);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    assert!(
+        shown.contains("- exec /nix/store/…-tool-1.0/bin/tool"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("+ exec /nix/store/…-tool-2.0/bin/tool"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn files_in_a_folder_of_secrets_are_hidden() {
+    let fixture = Fixture::new();
+    fixture.file_inside("etc#old", "etc/secrets/db", "hunter1\n");
+    fixture.file_inside("etc#new", "etc/secrets/db", "hunter2\n");
+    let old = fixture.system("old", &[], &["etc#old"]);
+    let new = fixture.system("new", &[], &["etc#new"]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    assert!(shown.contains(r#"~ "etc/secrets/db""#), "{shown}");
+    assert!(!shown.contains("hunter"), "{shown}");
+}
+
+#[test]
+fn odd_files_are_compared() {
+    let fixture = Fixture::new();
+    for (id, byte) in [("etc#old", b'a'), ("etc#new", b'b')] {
+        let folder = fixture.store_path(id);
+        std::fs::write(folder.join("not-utf-8"), [byte, 0xff, 0xfe]).unwrap();
+        std::fs::write(
+            folder.join("brackets.json"),
+            [b"[".repeat(20_000), vec![byte]].concat(),
+        )
+        .unwrap();
+        symlink("loop-b", folder.join("loop-a")).unwrap();
+        symlink("loop-a", folder.join("loop-b")).unwrap();
+        symlink(format!("gone-{}", char::from(byte)), folder.join("link")).unwrap();
+    }
+    let old = fixture.system("old", &[], &["etc#old"]);
+    let new = fixture.system("new", &[], &["etc#new"]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    for expected in [
+        r#"~ "not-utf-8" = (binary contents changed)"#,
+        r#"~ "brackets.json" = <<-EOT"#,
+        r#"~ "link" = "gone-a" -> "gone-b""#,
+    ] {
+        assert!(shown.contains(expected), "{shown}");
+    }
+    assert!(!shown.contains("loop"), "{shown}");
+}
+
+#[test]
+fn a_huge_file_is_reported_and_not_compared() {
+    let fixture = Fixture::new();
+    for id in ["disk#old", "disk#new"] {
+        let file = std::fs::File::create(fixture.store_path(id).join("image")).unwrap();
+        file.set_len(1 << 40).unwrap();
+    }
+    let old = fixture.system("old", &[], &["disk#old"]);
+    let new = fixture.system("new", &[], &["disk#new"]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    assert!(shown.contains("# rebuilt, too large to compare"), "{shown}");
+}
+
+#[test]
+fn a_system_whose_profile_links_to_itself_is_an_error() {
+    let fixture = Fixture::new();
+    let old = fixture.system("old", &["hello-1.0"], &[]);
+    let new = fixture.store_path("nixos-system-demo-25.11#new");
+    symlink("sw", new.join("sw")).unwrap();
+
+    let error = fixture.compare(&old, &new).failure();
+
+    assert!(error.contains("is not a built system"), "{error}");
 }

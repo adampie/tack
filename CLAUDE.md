@@ -12,6 +12,10 @@ not run `tack apply`, because people run it against the machine they are using.
 If tack cannot finish a comparison, it must fail and say why. It must never print "no changes" or
 leave something out, because people decide whether to switch from what it shows.
 
+The property tests (`src/contents/properties.rs`, `tests/properties.rs`) check these rules on made-up
+systems and files. `scripts/check.sh` runs a fixed set, and the Fuzz workflow tries new ones every week.
+When it finds a failure, fix the code and add the case it prints as an ordinary test.
+
 `README.md` is for people who use tack, so keep it short and in plain words. Rules for AI go here, and how
 the code works goes in the code. When a change affects what the plan shows, update the README's "Reading
 a plan" and "Not in the plan yet" lists, because Adam uses them to track what is covered. If it changes

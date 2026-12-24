@@ -52,7 +52,9 @@ package() {
 
 check "format" cargo fmt --all --check
 check "clippy" cargo clippy --all-targets --locked -- -D warnings
-check "tests" cargo test --locked
+# The property tests make up the same cases every time here, so a pull request cannot fail by chance.
+# scripts/fuzz.sh tries new ones.
+check "tests" env PROPTEST_RNG_SEED=1 cargo test --locked
 check "read-only" read_only
 check "package" package
 check "workflows" workflows

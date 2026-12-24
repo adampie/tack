@@ -38,6 +38,9 @@ const SENSITIVE_WORDS: &[&str] = &[
 /// What can follow a sensitive word without being a secret, such as `PasswordAuthentication no`.
 const PLAIN_VALUES: &[&str] = &["yes", "no", "true", "false", "on", "off", "null", "none"];
 
+/// How many values to follow at once. More than one is rare, and each makes every line slower.
+const MAX_OPEN: usize = 32;
+
 /// The words that follow `password` in a PAM file and `passwd:` in `nsswitch.conf`.
 const LOGIN_SETTINGS: &[&str] = &[
     "files",
@@ -55,17 +58,24 @@ fn is_plain_value(value: &str) -> bool {
 }
 
 fn is_path(value: &str) -> bool {
-    value.starts_with('/') && !value.contains(char::is_whitespace) && !looks_random(value)
+    value.starts_with('/')
+        && !value.contains(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';'))
+        && !looks_random(value)
 }
 
 /// Hides values line by line. Some secrets start on one line and continue on the next, so the lines
-/// of a file have to be passed together and in order.
-pub fn redact(file_name: &str, lines: &[String]) -> Vec<String> {
-    if is_secret_file(file_name) {
+/// of a file have to be passed together and in order. `file` is the path of the file, starting with
+/// the name of its store path.
+pub fn redact(file: &str, lines: &[String]) -> Vec<String> {
+    if is_secret_file(file) {
         return lines.iter().map(|_| HIDDEN.to_owned()).collect();
     }
+    let first = lines.iter().map(|line| line.trim()).find(|l| !l.is_empty());
+    let is_json = first.is_some_and(|first| first.starts_with('{') || first == "[");
     let mut in_key_block = false;
-    let mut open: Option<OpenValue> = None;
+    let mut section: Option<Nesting> = None;
+    let mut open: Vec<OpenValue> = Vec::new();
+    let mut named: Option<usize> = None;
     lines
         .iter()
         .map(|line| {
@@ -76,20 +86,151 @@ pub fn redact(file_name: &str, lines: &[String]) -> Vec<String> {
                 in_key_block = !line.contains("-----END");
                 return HIDDEN.to_owned();
             }
-            if let Some(value) = &mut open {
-                if line.trim().is_empty() {
-                    return line.clone();
-                }
-                if value.takes(line) {
+            if line.trim().is_empty() {
+                return line.clone();
+            }
+            if let Some(nesting) = &mut section {
+                if nesting.is_open() || !is_section_header(line) {
+                    if !line.trim_start().starts_with(['#', ';']) {
+                        nesting.read(line);
+                    }
                     return format!("{}{HIDDEN}", indent(line));
                 }
-                open = None;
+                section = None;
             }
-            let (shown, still_open) = hide_named_value(&hide_url_password(line));
-            open = still_open;
+            let is_sensitive_section =
+                !is_json && is_section_header(line) && find_word(line, SENSITIVE_WORDS).is_some();
+            if is_sensitive_section {
+                section = Some(Nesting::default());
+            }
+            open.retain_mut(|value| value.takes(line));
+            if !open.is_empty() {
+                // A stray quote or bracket can make one value seem to go on too long and swallow the
+                // name of the next, so that one is followed as well.
+                if let (_, Some(value)) = hide_named_value(line, SENSITIVE_WORDS) {
+                    open.retain(|outer| outer.is_open() || outer.indent < value.indent);
+                    if open.len() == MAX_OPEN {
+                        open.remove(0);
+                    }
+                    open.push(value);
+                }
+                return format!("{}{HIDDEN}", indent(line));
+            }
+            if is_sensitive_section {
+                return hide_random_words(&hide_url_password(line));
+            }
+
+            let left_block = |at| indent(line).len() < at || line.trim().starts_with(['}', '-']);
+            if named.is_some_and(left_block) {
+                named = None;
+            }
+            let mut words = SENSITIVE_WORDS.to_vec();
+            if named.is_some() {
+                words.push("value");
+            }
+            let line = hide_url_password(line);
+            if names_a_value(&line) && find_word(&line, SENSITIVE_WORDS).is_some() {
+                named = Some(indent(&line).len());
+            }
+            let (shown, still_open) = hide_named_value(&line, &words);
+            open.extend(still_open);
             hide_random_words(&shown)
         })
         .collect()
+}
+
+/// Such as `[database]` in an INI file and `[servers."a.b"]` in TOML. What follows belongs to it
+/// until the next one.
+fn is_section_header(line: &str) -> bool {
+    let line = line.trim();
+    let end = line.rfind(']').map_or(0, |at| at + 1);
+    let is_comment = |text: &str| text.is_empty() || text.starts_with(['#', ';']);
+    line.starts_with('[')
+        && is_comment(line[end..].trim_start())
+        && !line[..end]
+            .trim_matches(['[', ']'])
+            .contains([',', '=', '{', '[', ']'])
+}
+
+/// Where a text is inside brackets and quotes.
+#[derive(Default)]
+struct Nesting {
+    brackets: usize,
+    /// The quote that is still open.
+    quote: Option<char>,
+}
+
+impl Nesting {
+    fn is_open(&self) -> bool {
+        self.brackets > 0 || self.quote.is_some()
+    }
+
+    /// Reads on from where the last text ended. Brackets inside quotes do not count.
+    fn read(&mut self, text: &str) {
+        let mut escaped = false;
+        let mut last = ' ';
+        for c in text.chars() {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if let Some(quote) = self.quote {
+                if c == quote {
+                    self.quote = None;
+                }
+            } else {
+                match c {
+                    '"' => self.quote = Some(c),
+                    // An apostrophe is more often part of a word, as in "don't".
+                    '\'' if !last.is_alphanumeric() => self.quote = Some(c),
+                    '{' | '[' | '(' => self.brackets += 1,
+                    '}' | ']' | ')' => self.brackets = self.brackets.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            last = c;
+        }
+    }
+}
+
+/// The names of the XML tags that are still open.
+#[derive(Default)]
+struct Tags(Vec<String>);
+
+impl Tags {
+    /// Reads on from where the last text ended. A tag can go on after the text, so it counts as soon
+    /// as it starts.
+    fn read(&mut self, text: &str) {
+        for (at, _) in text.match_indices(['<', '>']) {
+            let rest = &text[at..];
+            if let Some(closed) = rest.strip_prefix("</") {
+                // What a tag without an end, such as HTML's `<input>`, left open closes with it.
+                if let Some(at) = self.0.iter().rposition(|open| open == tag_name(closed)) {
+                    self.0.truncate(at);
+                }
+            } else if rest.starts_with('>') {
+                if text[..at].ends_with('/') {
+                    self.0.pop();
+                }
+            } else if !tag_name(&rest[1..]).is_empty() {
+                self.0.push(tag_name(&rest[1..]).to_owned());
+            }
+        }
+    }
+
+    /// Whether a line ends a tag that was open before the value started.
+    fn are_all_closed_by(&self, line: &str) -> bool {
+        line.strip_prefix("</")
+            .is_some_and(|closed| !self.0.iter().any(|open| open == tag_name(closed)))
+    }
+}
+
+fn tag_name(text: &str) -> &str {
+    if !text.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+        return "";
+    }
+    let is_end = |c: char| c.is_whitespace() || matches!(c, '<' | '>' | '/');
+    &text[..text.find(is_end).unwrap_or(text.len())]
 }
 
 /// A sensitive value that goes on after the line with its name.
@@ -97,72 +238,91 @@ pub fn redact(file_name: &str, lines: &[String]) -> Vec<String> {
 struct OpenValue {
     /// How far the line with the name is indented. Everything deeper belongs to the value.
     indent: usize,
-    /// How many brackets or tags are still open.
-    depth: usize,
-    /// The quote that is still open.
-    quote: Option<char>,
+    /// Whether the name is itself in a list, so that the next item is not part of the value.
+    in_list: bool,
+    nesting: Nesting,
+    /// It is `None` when the file is not XML.
+    tags: Option<Tags>,
     /// Whether the next line is the value even when it is not indented further.
     next_line: bool,
+    /// Whether the value has not started yet, so that a bracket on the next line starts it.
+    not_started: bool,
+    /// Whether a brace is all that can start the value, as after a word in a sentence.
+    only_brace: bool,
 }
 
 impl OpenValue {
+    fn is_open(&self) -> bool {
+        self.nesting.is_open() || self.tags.as_ref().is_some_and(|tags| !tags.0.is_empty())
+    }
+
     fn takes(&mut self, line: &str) -> bool {
         let text = line.trim();
-        let deeper = indent(line).len() > self.indent;
-        let list_item = text.starts_with("- ") && indent(line).len() == self.indent;
-        if !(self.next_line || self.depth > 0 || self.quote.is_some() || deeper || list_item) {
+        let depth = indent(line).len();
+        let starts = std::mem::take(&mut self.not_started)
+            && (text.starts_with(['{', '(']) || text.starts_with('[') && !text.ends_with(']'));
+        if std::mem::take(&mut self.only_brace) && !text.starts_with('{') {
             return false;
         }
-        self.next_line = false;
-        if let Some(quote) = self.quote {
-            if text.matches(quote).count() % 2 == 1 {
-                self.quote = None;
-            }
-            return true;
+        if self
+            .tags
+            .as_ref()
+            .is_some_and(|tags| tags.are_all_closed_by(text))
+        {
+            return false;
         }
-        self.depth = depth_after(self.depth, text);
+        let is_item = text == "-" || text.starts_with("- ");
+        let belongs = depth > self.indent || (is_item && depth == self.indent && !self.in_list);
+        if !(self.next_line || starts || self.is_open() || belongs) {
+            return false;
+        }
+        // A comment can stand between a name and its value.
+        self.next_line &= text.starts_with("<!--");
+        match &mut self.tags {
+            Some(tags) => tags.read(text),
+            None => self.nesting.read(text),
+        }
         true
     }
 }
 
-/// Counts brackets and XML tags. A bracket inside a string can miscount, but then the indentation
-/// still says what belongs to the value.
-fn depth_after(depth: usize, text: &str) -> usize {
-    if text.starts_with('<') {
-        let opens = matches!(text, "<dict>" | "<array>");
-        let closes = matches!(text, "</dict>" | "</array>");
-        return (depth + usize::from(opens)).saturating_sub(usize::from(closes));
-    }
-    text.chars().fold(depth, |depth, c| match c {
-        '{' | '[' | '(' => depth + 1,
-        '}' | ']' | ')' => depth.saturating_sub(1),
-        _ => depth,
+/// Whether a file, or a folder it is in, is named after what it holds, such as `db-password.txt`.
+fn is_secret_file(path: &str) -> bool {
+    path.to_ascii_lowercase().split('/').any(|name| {
+        let is_unit = [
+            ".service", ".socket", ".timer", ".path", ".mount", ".target",
+        ]
+        .iter()
+        .any(|end| name.ends_with(end));
+        !is_unit
+            && ([".key", ".pem"].iter().any(|end| name.ends_with(end))
+                || name.split('.').any(|part| {
+                    let part = part.strip_suffix('s').unwrap_or(part);
+                    ["password", "passphrase", "secret", "token", "credential"]
+                        .iter()
+                        .any(|end| part.ends_with(end))
+                }))
     })
-}
-
-fn is_secret_file(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    let stem = name.split_once('.').map_or(name.as_str(), |(stem, _)| stem);
-    [".key", ".pem"].iter().any(|end| name.ends_with(end))
-        || ["password", "passphrase", "secret", "token"]
-            .iter()
-            .any(|end| stem.ends_with(end))
 }
 
 fn indent(line: &str) -> &str {
     &line[..line.len() - line.trim_start().len()]
 }
 
-/// Hides what follows the first sensitive word. Also returns the value when it goes on after this
-/// line.
-fn hide_named_value(line: &str) -> (String, Option<OpenValue>) {
+/// Where the first of the words is.
+fn find_word(line: &str, words: &[&str]) -> Option<(usize, usize)> {
     // Lowercasing only ASCII keeps every byte position the same.
     let lower = line.to_ascii_lowercase();
-    let word = SENSITIVE_WORDS
+    words
         .iter()
         .filter_map(|word| lower.find(word).map(|at| (at, at + word.len())))
-        .min_by_key(|(start, end)| (*start, usize::MAX - *end));
-    let Some((start, word_end)) = word else {
+        .min_by_key(|(start, end)| (*start, usize::MAX - *end))
+}
+
+/// Hides what follows the first sensitive word. Also returns the value when it goes on after this
+/// line.
+fn hide_named_value(line: &str, words: &[&str]) -> (String, Option<OpenValue>) {
+    let Some((start, word_end)) = find_word(line, words) else {
         return (line.to_owned(), None);
     };
     let is_name = |c: char| c.is_ascii_alphabetic() || c == '_' || c == '-';
@@ -174,74 +334,144 @@ fn hide_named_value(line: &str) -> (String, Option<OpenValue>) {
         // A shell function, whose body is not a value.
         return (line.to_owned(), None);
     }
-    let after_tag = ["</key>", "</string>"]
-        .iter()
-        .find_map(|tag| after.strip_prefix(tag));
+    let text = line.trim_start();
+    let mut open = OpenValue {
+        indent: indent(line).len(),
+        in_list: text.starts_with("- "),
+        ..OpenValue::default()
+    };
+    if text.starts_with('<') {
+        return hide_xml_value(line, start, name_end, open);
+    }
+
     let separators = |c: char| c.is_whitespace() || matches!(c, ':' | '=' | '"' | '\'' | '\\');
-    let value = after_tag.unwrap_or(after).trim_start_matches(separators);
+    let value = after.trim_start_matches(separators);
+    let value_start = line.len() - value.len();
     let value_text = value.trim_end_matches(|c: char| separators(c) || matches!(c, ',' | ';'));
 
-    let open = OpenValue {
-        indent: indent(line).len(),
-        depth: depth_after(0, value_text),
-        quote: open_quote(line, after),
-        next_line: after_tag.is_some()
-            || line.ends_with('\\')
-            || (value_text.is_empty() && names_the_next_value(&lower)),
-    };
-    let goes_on = open.depth > 0 || open.quote.is_some();
+    open.nesting.read(&line[..value_start]);
+    open.nesting.brackets = 0;
+    open.nesting.read(value);
+    open.next_line = line.ends_with('\\') || (names_the_next_value(line, after));
+    let is_comment = text.starts_with(['#', ';']) || text.starts_with("//");
 
+    open.not_started = is_rest_of_name(after.trim_end_matches(separators));
     if value_text.is_empty() {
-        let is_open = goes_on || open.next_line || after.contains([':', '=']);
-        return (line.to_owned(), is_open.then_some(open));
+        open.only_brace = !(open.nesting.is_open() || open.next_line || after.contains([':', '=']));
+        return (line.to_owned(), (!is_comment).then_some(open));
     }
-    if matches!(value_text, "{" | "[" | "(") {
+    let is_yaml_block = value_text.starts_with(['|', '>']) && value_text.len() <= 3;
+    if matches!(value_text, "{" | "[" | "(") || is_yaml_block {
         return (line.to_owned(), Some(open));
     }
-    if value_text.starts_with(['|', '>']) && value_text.len() <= 3 {
-        // A YAML block, whose lines are indented further.
-        return (line.to_owned(), Some(open));
+    if !open.nesting.is_open() {
+        if is_login_setting(&line[..start], &line[start..value_start], value_text)
+            || is_path(value_text)
+            || is_plain_value(value_text)
+        {
+            return (line.to_owned(), None);
+        }
+        // Another name can follow a path on the same line.
+        if let Some(end) = value.find('"').filter(|end| is_path(&value[..*end])) {
+            let rest = value_start + end + 1;
+            let (shown, open) = hide_named_value(&line[rest..], words);
+            return (format!("{}{shown}", &line[..rest]), open);
+        }
     }
-    let is_login_setting = line[..start].trim().is_empty()
-        && value_text
-            .split_whitespace()
-            .next()
-            .is_some_and(|first| LOGIN_SETTINGS.contains(&first) || is_pam_actions(first));
-    if is_login_setting || is_path(value_text) || is_plain_value(value_text) {
+    let shown = format!("{}{HIDDEN}", &line[..value_start]);
+    let goes_on = open.nesting.is_open() || open.next_line;
+    let is_done = !goes_on && (is_comment || is_control_flow(text));
+    (shown, (!is_done).then_some(open))
+}
+
+/// Hides the rest of an XML element, or the value after a `<key>` in a launchd plist.
+fn hide_xml_value(
+    line: &str,
+    start: usize,
+    name_end: usize,
+    mut open: OpenValue,
+) -> (String, Option<OpenValue>) {
+    let after = &line[name_end..];
+    let tag = line[..start].rfind('<').unwrap_or(0);
+    let hide_from = |at: usize, open: OpenValue| {
+        let shown = format!("{}{HIDDEN}", &line[..at]);
+        (shown, Some(open))
+    };
+
+    let names_a_value = [("</key>", true), ("</string>", false)]
+        .into_iter()
+        .find_map(|(end, any_name)| {
+            let (name, value) = after.split_once(end)?;
+            let is_name = |c: char| c.is_ascii_digit() || c == '_' || c == '-';
+            (any_name && !name.contains('<') || name.chars().all(is_name)).then_some(value)
+        });
+    if let Some(value) = names_a_value {
+        open.tags.insert(Tags::default()).read(value);
+        if value.trim().is_empty() {
+            open.next_line = true;
+            return (line.to_owned(), Some(open));
+        }
+        return hide_from(line.len() - value.len(), open);
+    }
+    if line[tag..].starts_with("</") {
         return (line.to_owned(), None);
     }
-    let value_start = line.len() - value.len();
-    let shown = format!("{}{HIDDEN}", &line[..value_start]);
-    (shown, goes_on.then_some(open))
+    open.tags.insert(Tags::default()).read(&line[tag..]);
+    let in_tag = !line[tag..start].contains('>');
+    match after.strip_prefix('>') {
+        Some(value) if in_tag && value.trim().is_empty() => (line.to_owned(), Some(open)),
+        Some(value) if in_tag => hide_from(line.len() - value.len(), open),
+        _ if in_tag && after.trim() == "/>" => (line.to_owned(), None),
+        _ => hide_from(name_end, open),
+    }
+}
+
+/// Lines such as `if [ -n "$token" ]; then`, where what follows is code and not a value.
+fn is_control_flow(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    ["if", "elif", "while", "until", "for", "def"].contains(&first)
+        && ["then", "do", ":"].iter().any(|end| text.ends_with(end))
+}
+
+/// Such as `.db` in `secrets.db`.
+fn is_rest_of_name(text: &str) -> bool {
+    text.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 /// Whether a line of JSON or YAML that ends in a sensitive name says what the next line holds, such
-/// as `"--password",` or `"name": "DB_PASSWORD",`.
-fn names_the_next_value(lower: &str) -> bool {
-    let text =
-        lower.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '{' | '"' | '\''));
+/// as `"--password",` or `"name": "DB_PASSWORD",`. `after` is what follows the name.
+fn names_the_next_value(line: &str, after: &str) -> bool {
+    let ends_in_name = is_rest_of_name(after.trim_end_matches(['"', '\'', ',', ' ']));
+    let text = line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\''));
     let text = text.strip_prefix("- ").unwrap_or(text);
-    text.starts_with('-')
-        || ["name", "key", "id"].iter().any(|field| {
-            text.strip_prefix(field)
-                .is_some_and(|rest| rest.starts_with(['"', ':']))
+    ends_in_name && (text.starts_with('-') || names_a_value(line) && !line.contains('='))
+}
+
+/// Whether a line says what a value is called, such as `"name": "DB_PASSWORD",`.
+fn names_a_value(line: &str) -> bool {
+    let line = line.to_ascii_lowercase();
+    let is_start = |c: char| c.is_whitespace() || matches!(c, '{' | '"' | '\'');
+    let text = line.trim_start_matches(is_start);
+    let text = text.strip_prefix("- ").unwrap_or(text);
+    ["name", "key", "id"].iter().any(|field| {
+        text.strip_prefix(field).is_some_and(|rest| {
+            rest.trim_start_matches(['"', '\'', ' '])
+                .starts_with([':', '='])
         })
+    })
 }
 
-/// Such as `[success=1` in a PAM file.
-fn is_pam_actions(word: &str) -> bool {
-    word.starts_with('[') && word.contains('=')
-}
-
-/// The quote around a value that does not end on this line.
-fn open_quote(line: &str, after: &str) -> Option<char> {
-    if line.matches('"').count() % 2 == 1 {
-        return Some('"');
-    }
-    // An apostrophe is more often part of a sentence, so it has to be where a value starts.
-    let value = after.trim_start_matches([' ', '\t', ':', '=']);
-    (value.starts_with('\'') && value.matches('\'').count() == 1 && value.len() < after.len())
-        .then_some('\'')
+/// Whether this is a line of a PAM file or `nsswitch.conf`, such as `password required pam_unix.so`.
+/// `name` goes up to the value.
+fn is_login_setting(before: &str, name: &str, value: &str) -> bool {
+    let name = name.trim_end().to_ascii_lowercase();
+    let first = value.split_whitespace().next().unwrap_or_default();
+    // Such as `[success=1` in a PAM file.
+    let is_pam_actions = name == "password" && first.starts_with('[') && first.contains('=');
+    matches!(before.trim(), "" | "-")
+        && matches!(name.as_str(), "password" | "passwd:")
+        && (LOGIN_SETTINGS.contains(&first) || is_pam_actions)
 }
 
 /// Hides the password in `scheme://user:password@host`.
@@ -433,6 +663,25 @@ mod tests {
             "{\n  \"name\": \"DB_PASSWORD\",\n  \"value\": \"hunter2\"\n}",
             "- name: DB_PASSWORD\n  value: hunter2",
             "[\n  \"--password\",\n  \"hunter2\"\n]",
+            "\"credentials\":\n{\n\"a\": \"hunter2\"\n},",
+            "secrets = {\na = \"}\"\nb = hunter2\n}",
+            "secrets: # for the database\n  db: hunter2",
+            "secrets: &shared\n  db: hunter2",
+            "secrets: !vault |\n  hunter2",
+            "token2:\n  db: hunter2",
+            "secrets.db:\n  user: hunter2",
+            "tokens: [a=hunter2, b]",
+            "{\"passwordFile\":\"/run/x\",\"token\":\"hunter2\"}",
+            "{\n  \"name\": \"DB_PASSWORD\",\n  \"type\": \"env\",\n  \"value\": \"hunter2\"\n}",
+            // Sections of TOML and INI files.
+            "[secrets.db]\nuser = \"hunter2\"\nkeys = [\n  [\"hunter2\"]\n]\n[server]",
+            "[credentials] # note\nuser = hunter2\n\n# don't\nname = hunter2\n[server]",
+            // XML.
+            "<password>\nhunter2\n</password>",
+            "<credentials>\n<user>hunter2</user>\n</credentials>",
+            "<secret name=\"a\"\n  value=\"hunter2\"\n/>",
+            "\t<key>Token</key>\n\t<data>\n\thunter2\n\t</data>",
+            "<key>Password 2</key>\n<string>hunter2</string>",
             // Shell.
             "password=\"hunter1\nhunter2\"",
             "password='hunter1\nhunter2'",
@@ -448,12 +697,49 @@ mod tests {
     }
 
     #[test]
+    fn hiding_stops_where_the_value_ends() {
+        for text in [
+            "[credentials]\nuser = a\n[server]\nport = 80",
+            "if [ -n \"$token\" ]; then\n  port = 80",
+            "- name: DB_PASSWORD\n  value: a\n- port = 80",
+            "<form>\n  <input name=\"password\">\n</form>\n<p>port = 80</p>",
+            "{\n  \"name\": \"DB_PASSWORD\",\n  \"value\": \"a\"\n},\n{\n  \"port = 80\": 1\n}",
+            "password = a\n[server]\nport = 80",
+            "tokens = [\n  \"a ]\"\n]\nport = 80",
+        ] {
+            let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+            let shown = redact("app.conf", &lines).join("\n");
+            assert!(shown.contains("port = 80"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn files_named_after_secrets_are_hidden_whole() {
+        let is_hidden = |path| redact(path, &["hunter2".to_owned()]) == [HIDDEN];
+        for path in [
+            "secrets.yaml/",
+            "etc/secrets/db",
+            "etc/.aws/credentials",
+            "db.token/",
+            "etc/ssl/a.pem",
+        ] {
+            assert!(is_hidden(path), "{path}");
+        }
+        for path in ["etc/app.conf", "unit-install-secrets.service/a.service"] {
+            assert!(!is_hidden(path), "{path}");
+        }
+    }
+
+    #[test]
     fn lines_after_an_empty_or_ordinary_value_stay_readable() {
         for text in [
             "password=\nport=80",
             "read_password() {\n  echo hello\n}",
             "PasswordAuthentication no\n  Port 22",
             "# don't log the password\necho hello",
+            "read -r password\n[ -n \"$x\" ] && exit",
+            "<form>\n  <password/>\n</form>\n<p>hello</p>",
+            "[server]\nport = 80\n[[routes]]\npath = \"/\"",
         ] {
             let lines: Vec<String> = text.lines().map(str::to_owned).collect();
             assert_eq!(redact("app.conf", &lines).join("\n"), text);
