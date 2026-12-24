@@ -7,9 +7,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
+use std::io::{self, Read};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
+use std::sync::mpsc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -17,6 +21,8 @@ use crate::nix::System;
 use brewfile::Brewfile;
 use settings::{Cleanup, Settings};
 
+#[path = "homebrew/apps.rs"]
+mod apps;
 #[path = "homebrew/brewfile.rs"]
 mod brewfile;
 #[path = "homebrew/settings.rs"]
@@ -73,6 +79,7 @@ pub enum Version {
 
 const UNKNOWN: Version = Version::Words("version not known");
 const TAP: Version = Version::Words("tap");
+const LATEST: Version = Version::Words("latest version");
 
 const MAYBE: &str = "only if a package that changes needs it";
 const OTHER_TAP: &str = "installed again, from another tap";
@@ -99,6 +106,10 @@ pub struct Mac {
     pub current_system: PathBuf,
     pub system_env_file: PathBuf,
     pub home: PathBuf,
+    /// Where macOS keeps apps.
+    pub applications: PathBuf,
+    /// How long `mas` can take to answer, because it sometimes never does.
+    pub patience: Duration,
     /// `None` asks the system.
     pub user: Option<String>,
 }
@@ -109,6 +120,8 @@ impl Mac {
             current_system: "/run/current-system".into(),
             system_env_file: "/etc/homebrew/brew.env".into(),
             home: std::env::home_dir().unwrap_or_default(),
+            applications: "/Applications".into(),
+            patience: Duration::from_secs(60),
             user: None,
         }
     }
@@ -165,7 +178,7 @@ impl Mac {
         let programs = Programs {
             brew: &brew,
             settings,
-            home: &self.home,
+            mac: self,
         };
         let mut changes = Comparison::new(&programs, &brewfile)?.finish()?;
         let can_install = settings.upgrade
@@ -223,7 +236,7 @@ fn check_env(
 struct Programs<'a> {
     brew: &'a Path,
     settings: &'a Settings,
-    home: &'a Path,
+    mac: &'a Mac,
 }
 
 impl Programs<'_> {
@@ -232,13 +245,14 @@ impl Programs<'_> {
         self.settings.path.replace("$PATH", &inherited).into()
     }
 
-    fn run(&self, program: &Path, args: &[&str]) -> Result<Output, String> {
-        Command::new(program)
+    fn command(&self, program: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(program);
+        command
             .args(args)
             // Activation does not get the user's environment either.
             .env_clear()
             .env("PATH", self.path())
-            .env("HOME", self.home)
+            .env("HOME", &self.mac.home)
             .env("USER", &self.settings.user)
             .env("LOGNAME", &self.settings.user)
             .envs(&self.settings.env)
@@ -246,10 +260,105 @@ impl Programs<'_> {
             .env("HOMEBREW_NO_ANALYTICS", "1")
             .env("HOMEBREW_NO_ENV_HINTS", "1")
             .env("HOMEBREW_NO_COLOR", "1")
+            // Homebrew runs `mas` without the setting below, so tack compares apps by itself.
+            .env("HOMEBREW_BUNDLE_CLEANUP_NO_MAS", "1")
+            // Otherwise `mas` tells Spotlight to index the apps that it has missed.
+            .env("MAS_NO_AUTO_INDEX", "1")
             // Homebrew asks nothing, and never goes on to make changes, without a terminal.
-            .stdin(Stdio::null())
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn run(&self, program: &Path, args: &[&str]) -> Result<Output, String> {
+        self.command(program, args)
             .output()
             .map_err(|error| format!("cannot run {}: {error}", program.display()))
+    }
+
+    /// Asks `mas`, and stops it when it takes too long.
+    fn ask_mas(&self, args: &[&str]) -> Result<Output, String> {
+        let mas = self.mas()?;
+        let failed = |error: io::Error| format!("cannot run {}: {error}", mas.display());
+        let mut child = self
+            .command(&mas, args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // `mas` is a script that starts other programs, and they have to stop with it.
+            .process_group(0)
+            .spawn()
+            .map_err(failed)?;
+        let (stdout, stderr) = (read_all(child.stdout.take()), read_all(child.stderr.take()));
+        let deadline = Instant::now() + self.mac.patience;
+        let left = || deadline.saturating_duration_since(Instant::now());
+        // Both end when everything that `mas` started has stopped.
+        let answers = stdout
+            .recv_timeout(left())
+            .and_then(|stdout| Ok((stdout, stderr.recv_timeout(left())?)));
+        let Ok((stdout, stderr)) = answers else {
+            let group = format!("-{}", child.id());
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", "--", &group])
+                .stderr(Stdio::null())
+                .status();
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "mas {} did not answer within {} seconds",
+                args[0],
+                self.mac.patience.as_secs()
+            ));
+        };
+        let status: ExitStatus = child.wait().map_err(failed)?;
+        Ok(Output {
+            status,
+            stdout: stdout.map_err(failed)?,
+            stderr: stderr.map_err(failed)?,
+        })
+    }
+
+    fn read_mas(&self, args: &[&str]) -> Result<String, String> {
+        let output = self.ask_mas(args)?;
+        if !output.status.success() {
+            return Err(failure(Path::new("mas"), args, &output));
+        }
+        text(Path::new("mas"), output.stdout)
+    }
+
+    /// The App Store's versions of apps. It leaves out what it cannot find.
+    fn app_versions(&self, ids: &[u64]) -> BTreeMap<u64, String> {
+        if ids.is_empty() {
+            return BTreeMap::new();
+        }
+        let ids: Vec<String> = ids.iter().map(u64::to_string).collect();
+        let args: Vec<&str> = ["lookup", "--json"]
+            .into_iter()
+            .chain(ids.iter().map(String::as_str))
+            .collect();
+        // It fails when it does not know one of them, and still answers for the others.
+        self.ask_mas(&args).map_or_else(
+            |_| BTreeMap::new(),
+            |output| apps::parse_versions(&String::from_utf8_lossy(&output.stdout)),
+        )
+    }
+
+    /// The names of apps from the App Store that `mas` does not see.
+    fn unseen_apps(&self, seen: &BTreeMap<u64, apps::Installed>) -> Vec<String> {
+        let name = |path: &PathBuf| {
+            let name = path.file_stem().unwrap_or_default();
+            name.to_string_lossy().into_owned()
+        };
+        let names: BTreeSet<&str> = seen.values().map(|app| app.name.as_str()).collect();
+        let mut unseen = apps::with_receipt(&self.mac.applications);
+        unseen.retain(|path| !names.contains(name(path).as_str()));
+        // An app can be shown under another name than its folder has. Older versions of `mas` do not
+        // say where apps are, and then this can name one too many.
+        if !unseen.is_empty()
+            && let Ok(json) = self.read_mas(&["list", "--json"])
+        {
+            let seen = apps::parse_paths(&json);
+            unseen.retain(|path| !seen.contains(path));
+        }
+        unseen.iter().map(name).collect()
     }
 
     fn read(&self, program: &Path, args: &[&str]) -> Result<String, String> {
@@ -346,6 +455,18 @@ impl Programs<'_> {
             .find(|mas| mas.is_file())
             .ok_or_else(|| "mas is not installed".to_owned())
     }
+}
+
+/// Reads to the end in the background.
+fn read_all(from: Option<impl Read + Send + 'static>) -> mpsc::Receiver<io::Result<Vec<u8>>> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = from.map_or(Ok(0), |mut from| from.read_to_end(&mut bytes));
+        // Nobody listens any more when it took too long.
+        let _ = sender.send(result.map(|_| bytes));
+    });
+    receiver
 }
 
 fn failure(program: &Path, args: &[&str], output: &Output) -> String {
@@ -553,6 +674,8 @@ struct Comparison<'a> {
     installed: Packages,
     installed_taps: BTreeSet<String>,
     extra: BTreeMap<String, Vec<String>>,
+    /// The App Store apps on this Mac, when the configuration lists any.
+    apps: Option<Result<BTreeMap<u64, apps::Installed>, String>>,
     formulae: BTreeMap<String, Change>,
     casks: BTreeMap<String, Change>,
     /// The new and upgraded packages, which can need others.
@@ -565,7 +688,10 @@ impl<'a> Comparison<'a> {
     fn new(programs: &'a Programs<'a>, brewfile: &'a Brewfile) -> Result<Self, String> {
         let asks = programs.settings.cleanup != Cleanup::Keep;
         // Each of these takes about a second.
-        let (installed, taps, extra) = thread::scope(|scope| {
+        let (installed, taps, extra, apps) = thread::scope(|scope| {
+            // Homebrew leaves these apps alone when the Brewfile has none.
+            let apps = (!brewfile.apps.is_empty())
+                .then(|| scope.spawn(|| Ok(apps::parse_installed(&programs.read_mas(&["list"])?))));
             let taps = scope.spawn(|| programs.taps());
             let extra = scope.spawn(|| {
                 if asks {
@@ -582,6 +708,10 @@ impl<'a> Comparison<'a> {
                 extra
                     .join()
                     .unwrap_or_else(|_| Err("cannot run Homebrew".to_owned())),
+                apps.map(|apps| {
+                    apps.join()
+                        .unwrap_or_else(|_| Err("cannot run mas".to_owned()))
+                }),
             )
         });
         Ok(Self {
@@ -590,6 +720,7 @@ impl<'a> Comparison<'a> {
             installed: installed?,
             installed_taps: taps?,
             extra: extra?,
+            apps,
             formulae: BTreeMap::new(),
             casks: BTreeMap::new(),
             changed_formulae: Vec::new(),
@@ -604,8 +735,16 @@ impl<'a> Comparison<'a> {
         let needed = self.add_dependencies();
         let mut sections = vec![self.compare_taps()];
         let mut extra = std::mem::take(&mut self.extra);
+        // Only versions of Homebrew without the setting that leaves these out still list them.
+        extra.remove("Mac App Store apps");
+        let mut extra_apps = self.extra_apps();
         if self.programs.settings.cleanup == Cleanup::Refuse {
-            let names: Vec<String> = extra.into_values().flatten().collect();
+            let apps = std::mem::take(&mut extra_apps).into_values();
+            let names: Vec<String> = extra
+                .into_values()
+                .flatten()
+                .chain(apps.map(|app| app.name))
+                .collect();
             if !names.is_empty() {
                 self.notes.push(format!(
                     "Applying will stop before it changes anything, because Homebrew has packages \
@@ -642,7 +781,7 @@ impl<'a> Comparison<'a> {
         }
         self.add_possible_upgrades(&needed);
 
-        let apps = self.compare_apps(extra.remove("Mac App Store apps").unwrap_or_default());
+        let apps = self.compare_apps(extra_apps);
         let mut others = BTreeMap::new();
         for (heading, names) in extra {
             for name in names {
@@ -898,43 +1037,62 @@ impl<'a> Comparison<'a> {
         }
     }
 
-    fn compare_apps(&mut self, extra: Vec<String>) -> Option<Section> {
-        if self.brewfile.apps.is_empty() && extra.is_empty() {
-            return None;
+    /// The App Store apps that Homebrew would remove.
+    fn extra_apps(&self) -> BTreeMap<u64, apps::Installed> {
+        let Some(Ok(installed)) = &self.apps else {
+            return BTreeMap::new();
+        };
+        if self.programs.settings.cleanup == Cleanup::Keep {
+            return BTreeMap::new();
         }
+        let listed: BTreeSet<u64> = self.brewfile.apps.iter().map(|app| app.id).collect();
+        installed
+            .iter()
+            .filter(|(id, app)| !listed.contains(id) && app.is_seen_by_homebrew())
+            .map(|(id, app)| (*id, app.clone()))
+            .collect()
+    }
+
+    fn compare_apps(&mut self, extra: BTreeMap<u64, apps::Installed>) -> Option<Section> {
         let mut changes = BTreeMap::new();
-        let installed = self.programs.mas().and_then(|mas| {
-            let installed = parse_apps(&self.programs.read(&mas, &["list"])?);
-            Ok((mas, installed))
-        });
-        let (mas, installed) = match installed {
-            Ok((mas, installed)) => (Some(mas), installed),
+        let installed = match self.apps.take()? {
+            Ok(installed) => installed,
             Err(why) => {
                 self.notes.push(format!(
-                    "Not checked: whether applying adds or updates Mac App Store apps, because {why}"
+                    "Not checked: whether applying adds, updates or removes Mac App Store apps, \
+                     because {why}"
                 ));
-                (None, BTreeMap::new())
+                return None;
             }
         };
-        let version = |id: u64| installed.get(&id).cloned().unwrap_or(UNKNOWN);
-        for app in &self.brewfile.apps {
-            if mas.is_some() && !installed.contains_key(&app.id) {
-                let kind = Kind::Added(Version::Words("latest version"));
-                changes.insert(app.name.clone(), Change { kind, note: None });
-            }
+        let unseen = self.programs.unseen_apps(&installed);
+        if !unseen.is_empty() {
+            self.notes.push(format!(
+                "Spotlight has not indexed some Mac App Store apps, so this can be wrong about them: {}",
+                unseen.join(", ")
+            ));
         }
-        let is_installed = self
+        let (kept, new): (Vec<_>, Vec<_>) = self
             .brewfile
             .apps
             .iter()
-            .any(|app| installed.contains_key(&app.id));
-        if let Some(mas) = mas.filter(|_| self.programs.settings.upgrade && is_installed) {
-            match self.programs.read(&mas, &["outdated"]) {
+            .partition(|app| installed.contains_key(&app.id));
+
+        let ids: Vec<u64> = new.iter().map(|app| app.id).collect();
+        let mut versions = self.programs.app_versions(&ids);
+        for app in new {
+            let version = versions.remove(&app.id).map_or(LATEST, Version::Known);
+            let kind = Kind::Added(version);
+            changes.insert(app.name.clone(), Change { kind, note: None });
+        }
+        if self.programs.settings.upgrade && !kept.is_empty() {
+            match self.programs.read_mas(&["outdated"]) {
                 Ok(outdated) => {
-                    let outdated = parse_outdated_apps(&outdated);
-                    for app in &self.brewfile.apps {
-                        if let Some(new) = outdated.get(&app.id) {
-                            let kind = Kind::Changed(version(app.id), new.clone());
+                    let mut outdated = apps::parse_outdated(&outdated);
+                    for app in kept {
+                        if let Some(new) = outdated.remove(&app.id) {
+                            let old = known(installed[&app.id].version.clone());
+                            let kind = Kind::Changed(old, known(new));
                             changes.insert(app.name.clone(), Change { kind, note: None });
                         }
                     }
@@ -944,15 +1102,13 @@ impl<'a> Comparison<'a> {
                 )),
             }
         }
-        for item in extra {
-            let id = item.rsplit_once(" (").and_then(|(name, id)| {
-                Some((name.to_owned(), id.strip_suffix(')')?.parse().ok()?))
-            });
-            let (name, version) = match id {
-                Some((name, id)) => (name, version(id)),
-                None => (item, UNKNOWN),
+        for (id, app) in extra {
+            let kind = Kind::Removed(known(app.version));
+            let name = if changes.contains_key(&app.name) {
+                format!("{} ({id})", app.name)
+            } else {
+                app.name
             };
-            let kind = Kind::Removed(version);
             changes.insert(name, Change { kind, note: None });
         }
         let unchanged = unchanged(installed.len(), &changes);
@@ -969,33 +1125,4 @@ fn unchanged(installed: usize, changes: &BTreeMap<String, Change>) -> usize {
         .values()
         .filter(|c| !matches!(c.kind, Kind::Added(_)));
     installed.saturating_sub(changed.count())
-}
-
-/// Reads lines such as `497799835  Xcode  (16.2)` from `mas list`.
-fn parse_apps(text: &str) -> BTreeMap<u64, Version> {
-    let app = |line: &str| {
-        let (id, rest) = line.trim().split_once(char::is_whitespace)?;
-        let version = rest.rsplit(char::is_whitespace).next()?;
-        let version = version.trim_matches(['(', ')']).to_owned();
-        Some((
-            id.parse().ok()?,
-            known((!version.is_empty()).then_some(version)),
-        ))
-    };
-    text.lines().filter_map(app).collect()
-}
-
-/// Reads lines such as `497799835 Xcode (16.1 -> 16.2)` from `mas outdated`, and returns the new
-/// versions.
-fn parse_outdated_apps(text: &str) -> BTreeMap<u64, Version> {
-    let app = |line: &str| {
-        let line = line.trim();
-        let id = line.split(char::is_whitespace).next()?.parse().ok()?;
-        let version = line.rsplit_once("-> ").map(|(_, version)| version);
-        Some((
-            id,
-            known(version.map(|v| v.trim_end_matches(')').trim().to_owned())),
-        ))
-    };
-    text.lines().filter_map(app).collect()
 }

@@ -25,6 +25,14 @@ state() {
     -type f -exec ls -ln {} + | sort
 }
 
+# Writes what nix-darwin puts in the script that activates a system.
+write_activate() {
+  cat >"$work/activate" <<EOF
+echo >&2 "Homebrew bundle..."
+  PATH="$prefix/bin:\$PATH" sudo --preserve-env=PATH --user=$(id -un) --set-home env HOMEBREW_NO_AUTO_UPDATE=1 brew bundle --file='$1' $2
+EOF
+}
+
 plan() {
   if [ -n "${TACK_TEST:-}" ]; then
     TACK_REAL_ACTIVATE=$work/activate "$TACK_TEST" the_real_homebrew --ignored --nocapture
@@ -49,6 +57,29 @@ age_cask() {
   mv "$room/.metadata/$version" "$room/.metadata/0.0.1"
 }
 
+# These machines have no Apple account, so they cannot install apps. This only checks what the plan says
+# about a new app, and about one that Spotlight has not indexed.
+compare_apps() {
+  local id=441258766 name=Magnet version fake=/Applications/Tack\ test.app/Contents/_MASReceipt
+  brew install --quiet mas </dev/null
+  echo "mas \"$name\", id: $id" >"$work/apps"
+  write_activate "$work/apps" ""
+  version=$(curl -fsS "https://itunes.apple.com/lookup?id=$id&entity=desktopSoftware&country=us" |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["results"][0]["version"])')
+  sudo mkdir -p "$fake"
+  echo receipt | sudo tee "$fake/receipt" >/dev/null
+  echo "== Plan with an app, and what Homebrew says about it"
+  time plan | tee "$work/plan"
+  sudo rm -r "/Applications/Tack test.app"
+  brew bundle check --verbose --file="$work/apps" </dev/null 2>&1 | tee "$work/check" || true
+  grep -qF "+ \"$name\" = \"$version\"" "$work/plan"
+  grep -qE "Spotlight has not indexed .*Tack test" "$work/plan"
+  grep -qF "App $name needs to be installed" "$work/check"
+}
+if [ "$(uname)" = Darwin ]; then
+  compare_apps
+fi
+
 # Keep most of what is there, upgrade a formula and a cask, remove a formula with what only that
 # needs, and add a formula.
 brew install --quiet jq yq pcre2 font-hack-nerd-font font-fira-code </dev/null
@@ -70,10 +101,7 @@ echo "== Brewfile"
 cat "$work/Brewfile"
 
 flags="--force-cleanup"
-cat >"$work/activate" <<EOF
-echo >&2 "Homebrew bundle..."
-  PATH="$prefix/bin:\$PATH" sudo --preserve-env=PATH --user=$(id -un) --set-home env HOMEBREW_NO_AUTO_UPDATE=1 brew bundle --file='$work/Brewfile' $flags
-EOF
+write_activate "$work/Brewfile" "$flags"
 
 versions >"$work/before"
 state >"$work/state-before"
