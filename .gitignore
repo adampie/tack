@@ -30,3 +30,8 @@ devenv.local.yaml
 
 # direnv
 .direnv
+
+# Secrets
+.env
+.env.*
+!.env.example

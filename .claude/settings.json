@@ -1,4 +1,55 @@
 {
+  "permissions": {
+    "deny": [
+      "Read(/.env)",
+      "Read(/.env.local)",
+      "Bash(git * --hard*)",
+      "Bash(git checkout .)",
+      "Bash(git checkout -- *)",
+      "Bash(git checkout * -- *)",
+      "Bash(git restore *)",
+      "Bash(git clean *)",
+      "Bash(git stash drop *)",
+      "Bash(git stash clear *)",
+      "Bash(gh pr merge *)",
+      "Bash(gh api */merge*)",
+      "Bash(gh api */auto_merge*)",
+      "Bash(gh api *mergePullRequest*)",
+      "Bash(gh api *AutoMerge*)",
+      "mcp__*__merge_pull_request",
+      "mcp__*__MergePullRequest",
+      "mcp__*__EnablePullRequestAutoMerge",
+      "Bash(cargo publish *)",
+      "Bash(gh release create *)",
+      "Bash(gh repo delete *)",
+      "Bash(nix-collect-garbage *)",
+      "Bash(sudo nix-collect-garbage *)",
+      "Bash(nixos-rebuild switch *)",
+      "Bash(sudo nixos-rebuild switch *)",
+      "Bash(nixos-rebuild boot *)",
+      "Bash(sudo nixos-rebuild boot *)",
+      "Bash(nixos-rebuild test *)",
+      "Bash(sudo nixos-rebuild test *)",
+      "Bash(darwin-rebuild switch *)",
+      "Bash(sudo darwin-rebuild switch *)",
+      "Bash(darwin-rebuild activate *)",
+      "Bash(sudo darwin-rebuild activate *)",
+      "Bash(home-manager switch *)",
+      "Bash(sudo home-manager switch *)",
+      "Bash(nix store gc *)",
+      "Bash(sudo nix store gc *)",
+      "Bash(nix store delete *)",
+      "Bash(sudo nix store delete *)",
+      "Bash(nix profile wipe-history *)",
+      "Bash(sudo nix profile wipe-history *)",
+      "Bash(nix run nix-darwin *)",
+      "Bash(sudo nix run nix-darwin *)",
+      "Edit(/.claude/hooks/on-stop.sh)",
+      "Edit(/.claude/settings.json)",
+      "Edit(/.claude/settings.local.json)",
+      "Edit(/scripts/check.sh)"
+    ]
+  },
   "hooks": {
     "Stop": [
       {
@@ -6,7 +57,9 @@
           {
             "type": "command",
             "command": "bash",
-            "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/on-stop.sh"]
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/on-stop.sh"
+            ]
           }
         ]
       }
