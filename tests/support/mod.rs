@@ -164,6 +164,33 @@ impl Fixture {
         symlink(target, path).unwrap();
     }
 
+    /// Makes a system list its services in `folder`, the way NixOS and nix-darwin do. Call it before
+    /// `service`. Give the system `<list>` as a dependency.
+    pub fn service_list(&self, id: &str, folder: &str, list: &str) {
+        let list = self.store_path(list);
+        self.link_inside(&system_name(id), folder, list.to_str().unwrap());
+    }
+
+    /// Adds a service with a store path of its own to a list, and returns the name of that store path.
+    pub fn service(&self, list: &str, name: &str, text: &str) -> String {
+        let (_, build) = list.split_once('#').unwrap();
+        let unit = self.unit(name, build, text);
+        self.link_to_unit(list, &unit, name);
+        unit
+    }
+
+    /// Makes the store path of a service.
+    pub fn unit(&self, name: &str, build: &str, text: &str) -> String {
+        let unit = format!("unit-{}#{build}", name.replace('@', "-"));
+        self.file_inside(&unit, name, text);
+        unit
+    }
+
+    pub fn link_to_unit(&self, list: &str, unit: &str, name: &str) {
+        let target = self.store_path(unit).join(name);
+        self.link_inside(list, name, target.to_str().unwrap());
+    }
+
     /// Sets which systems the flake in the current folder has. Until then, reading it fails.
     pub fn flake_has_systems(&self, names: &[&str]) {
         write_lines(&self.root.join("answers/systems"), names);

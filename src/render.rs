@@ -1,7 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::io::{self, IsTerminal};
 
+use crate::contents::services::{self, Detail, State};
 use crate::contents::{Contents, FileChange, Line, Mode};
 use crate::diff::{Change, Diff, Section, Versions};
 use crate::homebrew::{self, Homebrew, Kind, Version};
@@ -90,7 +91,6 @@ fn render_with(paint: &Paint, diff: &Diff, homebrew: &Homebrew) -> String {
     for (title, section) in [
         ("packages", &diff.packages),
         ("user_packages", &diff.user_packages),
-        ("dependencies", &diff.dependencies),
     ] {
         if title == "user_packages" && section.is_empty() {
             continue;
@@ -99,6 +99,20 @@ fn render_with(paint: &Paint, diff: &Diff, homebrew: &Homebrew) -> String {
         lines.push(String::new());
         totals.count(section);
     }
+    for (title, section) in [
+        ("services", &diff.services.system),
+        ("user_services", &diff.services.user),
+    ] {
+        if section.is_empty() {
+            continue;
+        }
+        render_services(paint, title, section, &mut lines);
+        lines.push(String::new());
+        totals.count_services(section);
+    }
+    render_section(paint, "dependencies", &diff.dependencies, &mut lines);
+    lines.push(String::new());
+    totals.count(&diff.dependencies);
     render_homebrew(paint, homebrew, &mut totals, &mut lines);
     lines.push(totals.closing_line(paint, homebrew));
     lines.join("\n") + "\n"
@@ -214,6 +228,16 @@ impl Totals {
         }
     }
 
+    fn count_services(&mut self, section: &services::Section) {
+        for change in section.changes.values() {
+            match change {
+                services::Change::Added(_) => self.add += 1,
+                services::Change::Removed(_) => self.remove += 1,
+                services::Change::Changed(_) | services::Change::Several(..) => self.change += 1,
+            }
+        }
+    }
+
     fn count_homebrew(&mut self, section: &homebrew::Section) {
         for change in section.changes.values() {
             match change.kind {
@@ -265,10 +289,7 @@ fn render_section(paint: &Paint, title: &str, section: &Section, lines: &mut Vec
         1 => hidden.push("1 rebuilt link folder".to_owned()),
         number => hidden.push(format!("{number} rebuilt link folders")),
     }
-    let hidden = match hidden.as_slice() {
-        [others @ .., last] if !others.is_empty() => format!("{} and {last}", others.join(", ")),
-        _ => hidden.concat(),
-    };
+    let hidden = join(&hidden);
     if section.changes.is_empty() {
         let hidden = if hidden.is_empty() { "none" } else { &hidden };
         lines.push(format!(
@@ -331,6 +352,146 @@ fn render_section(paint: &Paint, title: &str, section: &Section, lines: &mut Vec
         ));
     }
     lines.push("    }".to_owned());
+}
+
+fn join(parts: &[String]) -> String {
+    match parts {
+        [others @ .., last] if !others.is_empty() => format!("{} and {last}", others.join(", ")),
+        _ => parts.concat(),
+    }
+}
+
+fn render_services(
+    paint: &Paint,
+    title: &str,
+    section: &services::Section,
+    lines: &mut Vec<String>,
+) {
+    let mut hidden = Vec::new();
+    if section.unchanged > 0 {
+        hidden.push(count(section.unchanged, "unchanged element"));
+    }
+    if section.same_contents > 0 {
+        hidden.push(count(
+            section.same_contents,
+            "element with only store paths changed",
+        ));
+    }
+    let hidden = join(&hidden);
+    if section.changes.is_empty() {
+        lines.push(format!(
+            "    {}",
+            paint.dim(&format!("# {title} ({hidden} hidden)"))
+        ));
+        return;
+    }
+    let keys: Vec<String> = section.changes.keys().map(|key| safe::file(key)).collect();
+    let width = keys.iter().map(|key| key.chars().count()).max();
+    let width = width.unwrap_or(0);
+    lines.push(format!("  {} {title} = {{", paint.symbol('~')));
+    for (key, (name, change)) in keys.iter().zip(&section.changes) {
+        let start = |symbol| format!("      {} {key:<width$} = ", paint.symbol(symbol));
+        match change {
+            services::Change::Added(new) => {
+                let new = match new.as_slice() {
+                    [State::Present(what)] => format!("(new {what})"),
+                    _ => show_states(name, new),
+                };
+                lines.push(format!("{}{new}", start('+')));
+            }
+            services::Change::Removed(old) => {
+                lines.push(format!("{}{} -> null", start('-'), show_states(name, old)));
+            }
+            services::Change::Several(old, new) => lines.push(format!(
+                "{}{} -> {} {}",
+                start('~'),
+                show_states(name, old),
+                show_states(name, new),
+                paint.dim("# several share this name, contents not compared")
+            )),
+            services::Change::Changed(details) => match details.get(name) {
+                Some(detail) if details.len() == 1 => {
+                    render_detail(paint, &start('~'), name, detail, 6, lines);
+                }
+                _ => {
+                    lines.push(format!("{}{{", start('~')));
+                    for (label, detail) in details {
+                        let symbol = match detail {
+                            Detail::File(FileChange::Added) => '+',
+                            Detail::File(FileChange::Removed) => '-',
+                            Detail::Setting(old, _) if old.is_empty() => '+',
+                            Detail::Setting(_, new) if new.is_empty() => '-',
+                            _ => '~',
+                        };
+                        let start = format!(
+                            "          {} {} = ",
+                            paint.symbol(symbol),
+                            safe::file(label)
+                        );
+                        render_detail(paint, &start, label, detail, 10, lines);
+                    }
+                    lines.push("        }".to_owned());
+                }
+            },
+        }
+    }
+    if !hidden.is_empty() {
+        lines.push(format!(
+            "        {}",
+            paint.dim(&format!("# ({hidden} hidden)"))
+        ));
+    }
+    lines.push("    }".to_owned());
+}
+
+fn render_detail(
+    paint: &Paint,
+    start: &str,
+    name: &str,
+    detail: &Detail,
+    indent: usize,
+    lines: &mut Vec<String>,
+) {
+    let value = match detail {
+        Detail::File(change) => return render_file(paint, start, name, change, indent, lines),
+        Detail::State(old, new) => {
+            format!("{} -> {}", show_state(name, old), show_state(name, new))
+        }
+        Detail::Setting(old, new) => {
+            let show = |units: &BTreeSet<String>| {
+                let units: Vec<String> = units.iter().map(|unit| safe::file(unit)).collect();
+                match units.as_slice() {
+                    [only] => only.clone(),
+                    _ => format!("[{}]", units.join(", ")),
+                }
+            };
+            match (old.is_empty(), new.is_empty()) {
+                (true, _) => show(new),
+                (_, true) => format!("{} -> null", show(old)),
+                _ => format!("{} -> {}", show(old), show(new)),
+            }
+        }
+    };
+    lines.push(format!("{start}{value}"));
+}
+
+fn show_states(name: &str, states: &[State]) -> String {
+    let shown: Vec<String> = states.iter().map(|state| show_state(name, state)).collect();
+    match shown.as_slice() {
+        [first, rest @ ..] if !rest.is_empty() && rest.iter().all(|state| state == first) => {
+            format!("{first} x{}", shown.len())
+        }
+        [only] => only.clone(),
+        _ => format!("[{}]", shown.join(", ")),
+    }
+}
+
+fn show_state(name: &str, state: &State) -> String {
+    match state {
+        State::Present(what) => format!("({what})"),
+        State::Disabled => "(disabled)".to_owned(),
+        State::Alias(unit) => format!("(alias of {})", safe::link_target(name, unit)),
+    }
 }
 
 fn count(number: usize, what: &str) -> String {

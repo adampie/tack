@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contents::links::{self, is_link_folder};
+use crate::contents::services::{self, Services};
 use crate::contents::{self, Contents, Systems};
 use crate::nix::{StorePath, System};
 
@@ -38,11 +39,15 @@ pub struct Diff {
     pub system: Option<SystemChange>,
     pub packages: Section,
     pub user_packages: Section,
+    pub services: Services,
     pub dependencies: Section,
 }
 
 impl Diff {
     pub fn between(old: &System, new: &System) -> Result<Self, String> {
+        let mut systems = Systems::new(old, new);
+        let services = services::compare(&mut systems)?;
+        let only_services = services::only_services(&systems)?;
         // A path shown under packages on either side is left out here on both, so a package that
         // stays only as a dependency is a removal and not also an addition.
         let listed = [
@@ -56,12 +61,13 @@ impl Diff {
                 .closure
                 .iter()
                 .filter(|path| {
-                    **path != system.root && !listed.iter().any(|packages| packages.contains(path))
+                    **path != system.root
+                        && !only_services.contains(path)
+                        && !listed.iter().any(|packages| packages.contains(path))
                 })
                 .cloned()
                 .collect()
         };
-        let systems = Systems::new(old, new);
         let system = if old.root == new.root {
             None
         } else {
@@ -90,6 +96,7 @@ impl Diff {
             system,
             packages,
             user_packages,
+            services,
             dependencies,
         })
     }

@@ -1093,3 +1093,348 @@ fn something_that_nix_leaves_running_does_not_hold_up_tack() {
     assert_eq!(said, "updated\n");
     assert!(started.elapsed() < Duration::from_secs(10));
 }
+
+const UNITS: &str = "etc/systemd/system";
+
+/// Compares two systems that have only services. Each function adds them to a list and returns the store
+/// paths that the system needs for them.
+fn compare_services(
+    fixture: &Fixture,
+    folder: &str,
+    old: impl Fn(&str) -> Vec<String>,
+    new: impl Fn(&str) -> Vec<String>,
+) -> String {
+    let build = |id: &str, add: &dyn Fn(&str) -> Vec<String>| {
+        let list = format!("system-units#{id}");
+        fixture.service_list(id, folder, &list);
+        let mut needed = add(&list);
+        needed.push(list);
+        let needed: Vec<&str> = needed.iter().map(String::as_str).collect();
+        fixture.system(id, &[], &needed)
+    };
+    let (old, new) = (build("old", &old), build("new", &new));
+    fixture.compare(&old, &new).success()
+}
+
+#[test]
+fn services_have_their_own_section() {
+    let fixture = Fixture::new();
+    let script = |id: &str, text: &str| {
+        let name = format!("unit-script-backup-start#{id}");
+        fixture.file_inside(&name, "bin/backup-start", text);
+        let path = fixture.store_path(&name);
+        let unit = format!("ExecStart={}/bin/backup-start\n", path.display());
+        (name, unit)
+    };
+
+    let shown = compare_services(
+        &fixture,
+        UNITS,
+        |list| {
+            let (script, unit) = script("old", "echo a\n");
+            fixture.link_inside(list, "main.service", "web.service");
+            vec![
+                fixture.service(list, "backup.service", &unit),
+                fixture.service(list, "clean.timer", "OnCalendar=daily\n"),
+                fixture.service(list, "gone.socket", "x\n"),
+                fixture.service(list, "off.service", "x\n"),
+                fixture.service(list, "same.service", "x\n"),
+                script,
+            ]
+        },
+        |list| {
+            let (script, unit) = script("new", "echo b\n");
+            fixture.link_inside(list, "main.service", "app.service");
+            fixture.link_inside(list, "off.service", "/dev/null");
+            fixture.link_inside(list, "other.service", "app.service");
+            vec![
+                fixture.service(list, "backup.service", &unit),
+                fixture.service(list, "clean.timer", "OnCalendar=weekly\n"),
+                fixture.service(list, "fresh@.service", "x\n"),
+                fixture.service(list, "same.service", "x\n"),
+                script,
+            ]
+        },
+    );
+
+    let expected = r#"
+  ~ services = {
+      ~ "backup.service" = {
+          ~ "bin/backup-start" = <<-EOT
+              - echo a
+              + echo b
+            EOT
+        }
+      ~ "clean.timer"    = <<-EOT
+          - OnCalendar=daily
+          + OnCalendar=weekly
+        EOT
+      + "fresh@.service" = (new service)
+      - "gone.socket"    = (socket) -> null
+      ~ "main.service"   = (alias of "web.service") -> (alias of "app.service")
+      ~ "off.service"    = (service) -> (disabled)
+      + "other.service"  = (alias of "app.service")
+        # (1 unchanged element hidden)
+    }
+
+    # dependencies (1 rebuilt link folder hidden)
+
+Plan: 2 to add, 5 to change, 1 to remove.
+"#;
+    assert!(shown.ends_with(expected), "{shown}");
+}
+
+#[test]
+fn launch_daemons_and_agents_are_services() {
+    let fixture = Fixture::new();
+    let build = |id: &str, text: &str| {
+        let list = format!("launchd#{id}");
+        for folder in ["Library/LaunchDaemons", "user/Library/LaunchAgents"] {
+            let inside = fixture.store_path(&list).join(folder);
+            fixture.link_inside(
+                &format!("nixos-system-demo-25.11#{id}"),
+                folder,
+                inside.to_str().unwrap(),
+            );
+        }
+        let start = format!("tidy-start#{id}");
+        fixture.store_file(&start, text);
+        let plist = format!("org.nixos.tidy.plist#{id}");
+        let command = fixture.store_path(&start);
+        fixture.store_file(
+            &plist,
+            &format!("<string>exec {}</string>\n", command.display()),
+        );
+        let target = fixture.store_path(&plist);
+        let target = target.to_str().unwrap();
+        fixture.link_inside(&list, "Library/LaunchDaemons/org.nixos.tidy.plist", target);
+        let agent = format!("user/Library/LaunchAgents/org.nixos.{id}.plist");
+        fixture.link_inside(&list, &agent, target);
+        fixture.system(id, &[], &[&list, &start, &plist])
+    };
+    let (old, new) = (build("old", "one\n"), build("new", "two\n"));
+
+    let shown = fixture.compare(&old, &new).success();
+
+    let expected = r#"
+  ~ services = {
+      ~ "org.nixos.tidy" = {
+          ~ "tidy-start" = <<-EOT
+              - one
+              + two
+            EOT
+        }
+    }
+
+  ~ user_services = {
+      + "org.nixos.new" = (new service)
+      - "org.nixos.old" = (service) -> null
+    }
+
+    # dependencies (1 rebuilt link folder hidden)
+
+Plan: 1 to add, 2 to change, 1 to remove.
+"#;
+    assert!(shown.ends_with(expected), "{shown}");
+}
+
+#[test]
+fn what_starts_a_service_is_shown_once() {
+    let link = |fixture: &Fixture, list: &str, by: &str| {
+        fixture.link_inside(list, &format!("{by}.wants/a.service"), "../a.service");
+    };
+    let fixture = Fixture::new();
+    let shown = compare_services(
+        &fixture,
+        UNITS,
+        |list| {
+            link(&fixture, list, "multi-user.target");
+            vec![fixture.service(list, "a.service", "x\n")]
+        },
+        |list| {
+            fixture.link_inside(list, "a.service.d/more.conf", "/dev/null");
+            vec![fixture.service(list, "a.service", "x\n")]
+        },
+    );
+    let expected = r#"
+      ~ "a.service" = {
+          - "WantedBy" = "multi-user.target" -> null
+          + "more.conf" = (new file)
+        }
+"#;
+    assert!(shown.contains(expected), "{shown}");
+
+    // The text of the unit says it too.
+    let fixture = Fixture::new();
+    let shown = compare_services(
+        &fixture,
+        UNITS,
+        |list| {
+            link(&fixture, list, "multi-user.target");
+            vec![fixture.service(list, "a.service", "WantedBy=multi-user.target\n")]
+        },
+        |list| vec![fixture.service(list, "a.service", "WantedBy=\n")],
+    );
+    let expected = r#"
+      ~ "a.service" = <<-EOT
+          - WantedBy=multi-user.target
+          + WantedBy=
+        EOT
+"#;
+    assert!(shown.contains(expected), "{shown}");
+}
+
+#[test]
+fn a_link_that_starts_another_unit_than_its_name_says_is_shown() {
+    let fixture = Fixture::new();
+    let add = |list: &str, target: &str| {
+        fixture.link_inside(list, "x.target.wants/a@1.service", target);
+        vec![fixture.service(list, "a@.service", "x\n")]
+    };
+    let shown = compare_services(
+        &fixture,
+        UNITS,
+        |list| add(list, "../a@.service"),
+        |list| add(list, "../b@.service"),
+    );
+    let expected = r#"
+      ~ "a@1.service" = {
+          - "WantedBy" = "x.target" -> null
+          + "x.target.wants/a@1.service" = (new file)
+        }
+"#;
+    assert!(shown.contains(expected), "{shown}");
+}
+
+#[test]
+fn a_service_from_a_package_is_not_looked_into() {
+    let fixture = Fixture::new();
+    let add = |list: &str, package: &str| {
+        let unit = "lib/systemd/system/a.service";
+        fixture.file_inside(package, unit, package);
+        let target = fixture.store_path(package).join(unit);
+        fixture.link_inside(list, "a.service", target.to_str().unwrap());
+        vec![package.to_owned()]
+    };
+    let shown = compare_services(
+        &fixture,
+        UNITS,
+        |list| add(list, "tool-1.0"),
+        |list| add(list, "tool-2.0"),
+    );
+    let hidden = "# services (1 element with only store paths changed hidden)";
+    assert!(shown.contains(hidden), "{shown}");
+    assert!(shown.contains(r#"~ "tool" = "1.0" -> "2.0""#), "{shown}");
+}
+
+#[test]
+fn what_else_is_next_to_a_service_stays_among_the_dependencies() {
+    let fixture = Fixture::new();
+    let add = |list: &str, text: &str| {
+        let unit = fixture.service(list, "a.service", text);
+        fixture.file_inside(&unit, "extra", text);
+        vec![unit]
+    };
+    let shown = compare_services(
+        &fixture,
+        UNITS,
+        |list| add(list, "1\n"),
+        |list| add(list, "2\n"),
+    );
+
+    let expected = r#"
+      ~ "unit-a.service" = {
+          ~ "extra" = <<-EOT
+"#;
+    assert!(shown.contains(expected), "{shown}");
+    assert!(
+        shown.contains("      ~ \"a.service\" = <<-EOT\n"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn services_of_home_manager_are_user_services() {
+    let fixture = Fixture::new();
+    let build = |id: &str, texts: &[&str]| {
+        let mut needed = Vec::new();
+        for (user, text) in texts.iter().enumerate() {
+            let files = format!("home-manager-files#{id}{user}");
+            let unit = format!("sync.service#{id}{user}");
+            fixture.file_inside(&unit, "sync.service", text);
+            let target = fixture.store_path(&unit).join("sync.service");
+            let target = target.to_str().unwrap();
+            for folder in ["", "default.target.wants/"] {
+                let inside = format!(".config/systemd/user/{folder}sync.service");
+                fixture.link_inside(&files, &inside, target);
+            }
+            needed.extend([files, unit]);
+        }
+        let needed: Vec<&str> = needed.iter().map(String::as_str).collect();
+        fixture.system(id, &[], &needed)
+    };
+    let (one, two) = (build("one", &["1\n"]), build("two", &["2\n"]));
+    let shown = fixture.compare(&one, &two).success();
+    let expected = r#"
+  ~ user_services = {
+      ~ "sync.service" = <<-EOT
+          - 1
+          + 2
+        EOT
+    }
+
+    # dependencies (1 rebuilt link folder hidden)
+
+Plan: 0 to add, 2 to change, 0 to remove.
+"#;
+    assert!(shown.ends_with(expected), "{shown}");
+
+    let (old, new) = (build("old", &["1\n", "2\n"]), build("new", &["3\n", "4\n"]));
+    let shown = fixture.compare(&old, &new).success();
+    assert!(
+        shown.contains(
+            r#"~ "sync.service" = (service) x2 -> (service) x2 # several share this name, contents not compared"#
+        ),
+        "{shown}"
+    );
+    let shown = fixture.compare(&one, &old).success();
+    assert!(shown.contains("= (service) -> (service) x2 #"), "{shown}");
+}
+
+#[test]
+fn services_that_cannot_be_read_are_an_error() {
+    let fixture = Fixture::new();
+    let nowhere = fixture.store_path("nowhere");
+    let missing = nowhere.join("units");
+    fixture.link_inside(
+        "nixos-system-demo-25.11#new",
+        UNITS,
+        missing.to_str().unwrap(),
+    );
+    let old = fixture.system("old", &[], &[]);
+    let new = fixture.system("new", &[], &["nowhere"]);
+
+    let error = fixture.compare(&old, &new).failure();
+
+    assert!(error.contains("cannot read"), "{error}");
+}
+
+#[test]
+fn secrets_in_services_are_hidden() {
+    let fixture = Fixture::new();
+    let add = |list: &str, secret: &str| {
+        let text = format!("Environment=\"DB_PASSWORD={secret}\"\n");
+        vec![fixture.service(list, "a.service", &text)]
+    };
+    let shown = compare_services(
+        &fixture,
+        UNITS,
+        |list| add(list, "hunter2"),
+        |list| add(list, "correct-horse"),
+    );
+    assert!(shown.contains("(sensitive value)"), "{shown}");
+    assert!(
+        !shown.contains("hunter2") && !shown.contains("horse"),
+        "{shown}"
+    );
+}

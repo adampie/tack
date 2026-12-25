@@ -31,7 +31,18 @@ pub fn check(plan: &str, old: &System, new: &System) -> Vec<Problem> {
         });
     };
     if old.root == new.root {
-        if plan != "No changes. Both are the same system.\n" {
+        // Applying the same system again can still change Homebrew, which has its own sections.
+        let is_homebrew =
+            |title: &String| title.starts_with("homebrew_") || title == "mac_app_store";
+        let shown = Plan::read(plan);
+        let is_only_homebrew = plan.starts_with(SAME_BUT_HOMEBREW)
+            && shown
+                .elements
+                .keys()
+                .chain(shown.masked.keys())
+                .all(is_homebrew)
+            && plan.lines().last() == Some(&closing_line(plan, &shown, 0));
+        if plan != "No changes. Both are the same system.\n" && !is_only_homebrew {
             problem("the same system is not reported as unchanged", &old.root);
         }
         return problems;
@@ -50,8 +61,14 @@ pub fn check(plan: &str, old: &System, new: &System) -> Vec<Problem> {
         .into_iter()
         .flat_map(|system| system.packages.iter().chain(&system.user_packages))
         .collect();
+    let (old_services, new_services) = (Services::read(old), Services::read(new));
     let dependencies = |system: &System| -> BTreeSet<String> {
-        let is_dependency = |path: &&String| **path != system.root && !listed.contains(path);
+        let is_dependency = |path: &&String| {
+            **path != system.root
+                && !listed.contains(path)
+                && !old_services.paths.contains(*path)
+                && !new_services.paths.contains(*path)
+        };
         system
             .closure
             .iter()
@@ -68,28 +85,49 @@ pub fn check(plan: &str, old: &System, new: &System) -> Vec<Problem> {
         ),
         ("dependencies", dependencies(old), dependencies(new)),
     ];
+    let service_files = &old_services.files | &new_services.files;
     for (title, old, new) in &sections {
-        check_section(title, &shown, old, new, &mut problem);
+        check_section(title, &shown, old, new, &service_files, &mut problem);
     }
 
-    let count = |symbol| {
-        shown
-            .symbols
-            .iter()
-            .filter(|shown| **shown == symbol)
-            .count()
-    };
-    let last = format!(
-        "Plan: {} to add, {} to change, {} to remove.",
-        count('+'),
-        // The system itself is a change too.
-        count('~') + 1,
-        count('-')
-    );
+    for (title, old, new) in [
+        ("services", &old_services.system, &new_services.system),
+        ("user_services", &old_services.user, &new_services.user),
+    ] {
+        check_services(title, &shown, old, new, &mut problem);
+    }
+
+    // The system itself is a change too.
+    let last = closing_line(plan, &shown, 1);
     if plan.lines().last() != Some(&last) {
         problem("the closing count does not match the plan", &last);
     }
     problems
+}
+
+const SAME_BUT_HOMEBREW: &str =
+    "Both are the same system, but applying it can still change Homebrew.\n";
+
+/// The last line that a plan has to have, with `others` changes that have no line in a section.
+fn closing_line(plan: &str, shown: &Plan, others: usize) -> String {
+    let count = |symbol| {
+        let symbols = shown.symbols.iter();
+        symbols.filter(|shown| **shown == symbol).count()
+    };
+    let is_homebrew_unknown = plan
+        .lines()
+        .any(|line| line.starts_with("  ! Homebrew is not compared: "));
+    format!(
+        "Plan: {} to add, {} to change, {} to remove.{}",
+        count('+'),
+        count('~') + others,
+        count('-'),
+        if is_homebrew_unknown {
+            " Homebrew is not counted."
+        } else {
+            ""
+        }
+    )
 }
 
 fn check_section(
@@ -97,6 +135,7 @@ fn check_section(
     shown: &Plan,
     old: &BTreeSet<String>,
     new: &BTreeSet<String>,
+    service_files: &BTreeSet<String>,
     problem: &mut impl FnMut(&'static str, &str),
 ) {
     let (old, new) = (by_name(old), by_name(new));
@@ -112,7 +151,7 @@ fn check_section(
             (Some(_), None) => Some('-'),
             (None, Some(_)) => Some('+'),
             (Some(old), Some(new)) => (versions(old) != versions(new)
-                || !differ_only_in_store_paths(old, new))
+                || !differ_only_in_store_paths(old, new, service_files))
             .then_some('~'),
             (None, None) => None,
         };
@@ -151,7 +190,7 @@ fn check_section(
                 only_paths += 1;
                 if versions(old) != versions(new) {
                     problem("a version change is not shown", &detail);
-                } else if !differ_only_in_store_paths(old, new) {
+                } else if !differ_only_in_store_paths(old, new, service_files) {
                     problem("a change in contents is not shown", &detail);
                 }
             }
@@ -172,6 +211,230 @@ fn check_section(
         let detail = format!(
             "{title}: {unchanged} unchanged, {only_paths} with other paths, {link_folders} link folders"
         );
+        problem("the count of hidden elements is wrong", &detail);
+    }
+}
+
+/// What each service consists of, for each user who has one with that name.
+type ServiceFiles = BTreeMap<String, Vec<BTreeSet<Vec<u8>>>>;
+
+#[derive(Default)]
+struct Services {
+    system: ServiceFiles,
+    user: ServiceFiles,
+    /// Every file that they consist of.
+    files: BTreeSet<String>,
+    /// The store paths that hold nothing but services.
+    paths: BTreeSet<String>,
+}
+
+impl Services {
+    fn read(system: &System) -> Self {
+        let mut services = Self::default();
+        let mut files = BTreeSet::new();
+        for folder in ["etc/systemd/system", "Library/LaunchDaemons"] {
+            let folder = format!("{}/{folder}", system.root);
+            read_services(system, &folder, &mut services.system, &mut files);
+        }
+        for folder in [
+            "etc/systemd/user",
+            "Library/LaunchAgents",
+            "user/Library/LaunchAgents",
+        ] {
+            let folder = format!("{}/{folder}", system.root);
+            read_services(system, &folder, &mut services.user, &mut files);
+        }
+        for path in &system.closure {
+            let folder = match full_name(path) {
+                "home-manager-files" => format!("{path}/.config/systemd/user"),
+                "home-manager-generation" => format!("{path}/LaunchAgents"),
+                _ => continue,
+            };
+            read_services(system, &folder, &mut services.user, &mut files);
+        }
+        let store_paths: BTreeSet<&str> =
+            files.iter().filter_map(|file| store_path(file)).collect();
+        for path in store_paths {
+            let mut inside = BTreeSet::new();
+            list_files(Path::new(path), &mut inside);
+            if inside.is_subset(&files) {
+                services.paths.insert(path.to_owned());
+            }
+        }
+        services.files = files;
+        services
+    }
+}
+
+/// Adds the services in one folder, and every file that they consist of to `files`.
+fn read_services(
+    system: &System,
+    folder: &str,
+    services: &mut ServiceFiles,
+    files: &mut BTreeSet<String>,
+) {
+    let link = Path::new(folder);
+    let Ok(folder) = fs::canonicalize(folder) else {
+        return;
+    };
+    let parent = fs::canonicalize(link.parent().unwrap()).unwrap();
+    let link = parent.join(link.file_name().unwrap());
+    files.insert(link.to_str().unwrap().to_owned());
+    let mut links = BTreeSet::new();
+    list_files(&folder, &mut links);
+    let mut found: BTreeMap<String, BTreeSet<Vec<u8>>> = BTreeMap::new();
+    for link in links {
+        let inside = link[folder.to_str().unwrap().len()..].trim_start_matches('/');
+        let (first, rest) = inside.split_once('/').unwrap_or((inside, ""));
+        let is_start = [".wants", ".requires", ".upholds"]
+            .iter()
+            .any(|end| first.ends_with(end));
+        let name = if is_start && !rest.is_empty() {
+            rest
+        } else {
+            first.trim_end_matches(".plist").trim_end_matches(".d")
+        };
+        let parts = found.entry(name.to_owned()).or_default();
+        let mut add = |inside: &str, contents: &[u8]| {
+            let mut part = format!("{inside}: ").into_bytes();
+            part.extend(blank_store_paths(contents));
+            parts.insert(part);
+        };
+        let mut path = link.clone();
+        files.insert(path.clone());
+        loop {
+            let Ok(target) = fs::read_link(&path) else {
+                let text = fs::read(&path).unwrap();
+                add(inside, &text);
+                add_scripts(system, &String::from_utf8_lossy(&text), files, &mut add);
+                break;
+            };
+            let target = target.to_str().unwrap().to_owned();
+            let is_followed = Path::new(&target).exists()
+                && store_path(&target).is_some_and(|store_path| {
+                    let name = full_name(store_path);
+                    let is_unit =
+                        name.starts_with("unit-") || UNITS.iter().any(|end| name.ends_with(end));
+                    is_unit || split(name).1.is_empty() || Path::new(store_path).is_file()
+                });
+            if !is_followed {
+                add(inside, target.as_bytes());
+                break;
+            }
+            files.insert(target.clone());
+            path = target;
+        }
+    }
+    for (name, parts) in found {
+        services.entry(name).or_default().push(parts);
+    }
+}
+
+const UNITS: &[&str] = &[
+    ".service",
+    ".timer",
+    ".socket",
+    ".target",
+    ".path",
+    ".mount",
+    ".automount",
+    ".swap",
+    ".slice",
+    ".scope",
+];
+
+/// Adds the scripts of its own that a service runs.
+fn add_scripts(
+    system: &System,
+    text: &str,
+    files: &mut BTreeSet<String>,
+    add: &mut impl FnMut(&str, &[u8]),
+) {
+    for script in &system.closure {
+        let (name, _) = split(full_name(script));
+        let is_script = name.starts_with("unit-script-")
+            || (name.ends_with("-start") && Path::new(script).is_file());
+        if !is_script || !text.contains(script.as_str()) {
+            continue;
+        }
+        let mut inside = BTreeSet::new();
+        list_files(Path::new(script), &mut inside);
+        for file in inside {
+            let contents = fs::read(&file).unwrap();
+            add(&format!("{name}{}", &file[script.len()..]), &contents);
+            files.insert(file);
+        }
+    }
+}
+
+/// The store path that a file is in.
+fn store_path(file: &str) -> Option<&str> {
+    let start = file.find("/store/")? + "/store/".len();
+    let end = file[start..].find('/').map_or(file.len(), |at| start + at);
+    Some(&file[..end])
+}
+
+fn list_files(path: &Path, files: &mut BTreeSet<String>) {
+    if fs::symlink_metadata(path).unwrap().is_dir() {
+        for entry in fs::read_dir(path).unwrap() {
+            list_files(&entry.unwrap().path(), files);
+        }
+    } else {
+        files.insert(path.to_str().unwrap().to_owned());
+    }
+}
+
+fn check_services(
+    title: &'static str,
+    shown: &Plan,
+    old: &ServiceFiles,
+    new: &ServiceFiles,
+    problem: &mut impl FnMut(&'static str, &str),
+) {
+    let empty = BTreeMap::new();
+    let elements = shown.elements.get(title).unwrap_or(&empty);
+    let mut masked = shown.masked.get(title).cloned().unwrap_or_default();
+    let mut same = 0;
+    let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    for name in &names {
+        let sorted = |services: &ServiceFiles| {
+            let mut services = services.get(*name).cloned().unwrap_or_default();
+            services.sort_unstable();
+            services
+        };
+        let expected = match (old.contains_key(*name), new.contains_key(*name)) {
+            (true, false) => Some('-'),
+            (false, _) => Some('+'),
+            (true, true) => (sorted(old) != sorted(new)).then_some('~'),
+        };
+        let symbol = elements.get(*name).copied().or_else(|| {
+            let at = masked
+                .iter()
+                .position(|(shown, symbol)| Some(*symbol) == expected && could_be(shown, name))?;
+            Some(masked.swap_remove(at).1)
+        });
+        let detail = format!("{title}: {name}");
+        match (expected, symbol) {
+            (None, None) => same += 1,
+            // It can also differ in which of two versions of a package it uses, which this cannot tell.
+            (None, Some('~')) => {}
+            (None, _) => problem("something unchanged is shown", &detail),
+            (Some(_), None) => problem("a change in a service is not shown", &detail),
+            (Some(expected), Some(symbol)) if expected != symbol => {
+                problem("a change has the wrong symbol", &detail);
+            }
+            _ => {}
+        }
+    }
+    for name in elements.keys().filter(|name| !names.contains(name)) {
+        problem("the plan shows a name neither system has", name);
+    }
+    for (name, _) in &masked {
+        problem("the plan shows a name neither system has", name);
+    }
+    let (unchanged, only_paths, _) = shown.hidden.get(title).copied().unwrap_or_default();
+    if unchanged + only_paths != same {
+        let detail = format!("{title}: {same} the same");
         problem("the count of hidden elements is wrong", &detail);
     }
 }
@@ -323,13 +586,18 @@ fn versions<'a>(paths: &BTreeSet<&'a String>) -> Vec<&'a str> {
     versions
 }
 
-fn differ_only_in_store_paths(old: &BTreeSet<&String>, new: &BTreeSet<&String>) -> bool {
+/// Leaves out the files in `services`, because the plan shows those as services.
+fn differ_only_in_store_paths(
+    old: &BTreeSet<&String>,
+    new: &BTreeSet<&String>,
+    services: &BTreeSet<String>,
+) -> bool {
     let contents = |paths: &BTreeSet<&String>, other: &BTreeSet<&String>| -> Vec<_> {
         let mut contents: Vec<_> = paths
             .difference(other)
             .map(|path| {
                 let mut files = BTreeMap::new();
-                read_files(Path::new(path), "", &mut files);
+                read_files(Path::new(path), "", services, &mut files);
                 files
             })
             .collect();
@@ -340,7 +608,15 @@ fn differ_only_in_store_paths(old: &BTreeSet<&String>, new: &BTreeSet<&String>) 
 }
 
 /// Reads every file of a store path, with the store paths in it blanked out.
-fn read_files(path: &Path, inside: &str, files: &mut BTreeMap<String, Vec<u8>>) {
+fn read_files(
+    path: &Path,
+    inside: &str,
+    services: &BTreeSet<String>,
+    files: &mut BTreeMap<String, Vec<u8>>,
+) {
+    if path.to_str().is_some_and(|path| services.contains(path)) {
+        return;
+    }
     let metadata = fs::symlink_metadata(path).unwrap();
     let contents = if metadata.is_symlink() {
         fs::read_link(path)
@@ -351,7 +627,7 @@ fn read_files(path: &Path, inside: &str, files: &mut BTreeMap<String, Vec<u8>>) 
         for entry in fs::read_dir(path).unwrap() {
             let name = entry.unwrap().file_name();
             let inside = format!("{inside}/{}", name.display());
-            read_files(&path.join(name), &inside, files);
+            read_files(&path.join(name), &inside, services, files);
         }
         Vec::new()
     } else {
