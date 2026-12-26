@@ -22,8 +22,9 @@ made-up test for it.
 If tack cannot finish a comparison, it must fail and say why. It must never print "no changes" or
 leave something out, because people decide whether to switch from what it shows.
 
-Names, paths, errors and Nix's messages can hold secrets and characters that control the terminal. Print
-them only through `src/safe.rs`. Lines from files go through `src/redact.rs` and then `safe::escape`.
+Names, paths, errors, lines of files and Nix's messages can hold characters that control the terminal.
+Print them only through `src/safe.rs`. tack does not hide secrets, because the Nix store is readable by
+everyone on the machine and guessing hid too much that was harmless.
 
 The property tests (`src/contents/properties.rs`, `src/safe/properties.rs`, `tests/properties.rs`)
 check these rules on made-up systems and files. `scripts/check.sh` runs a fixed set, and the Fuzz

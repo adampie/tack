@@ -1,4 +1,4 @@
-//! Turns the bytes that a fuzzer makes up into documents and systems. The fuzzer keeps the bytes that
+//! Turns the bytes that a fuzzer makes up into files and systems. The fuzzer keeps the bytes that
 //! reach new code and changes those further. See `scripts/fuzz-guided.sh`.
 
 use crate::diff::Diff;
@@ -32,81 +32,12 @@ impl<'a> Bytes<'a> {
         self.0 = rest;
         taken
     }
-
-    fn name(&mut self) -> &'static str {
-        if self.below(3) == 0 {
-            self.pick(SENSITIVE_NAMES)
-        } else {
-            self.pick(NAMES)
-        }
-    }
-
-    fn value(&mut self, depth: usize) -> Value {
-        let kind = if depth == 0 { 0 } else { self.below(6) };
-        match kind {
-            0 | 1 => Value::Text(self.pick(DISTRACTIONS), self.flag()),
-            2 | 3 => self.map(depth - 1),
-            4 => Value::List((0..=self.below(3)).map(|_| self.value(depth - 1)).collect()),
-            _ => Value::Named(self.name(), self.flag(), Box::new(self.value(depth - 1))),
-        }
-    }
-
-    fn map(&mut self, depth: usize) -> Value {
-        let items = (0..=self.below(4)).map(|_| (self.name(), self.value(depth)));
-        Value::Map(items.collect())
-    }
-
-    fn style(&mut self) -> Style {
-        Style {
-            format: self.pick(FORMATS),
-            indent: self.pick(&["  ", "\t", ""]),
-            bracket_below: self.flag(),
-            after_name: self.pick(AFTER_NAMES),
-            flat_lists: self.flag(),
-            inline_items: self.flag(),
-            flow: self.flag(),
-            long_quote: self.pick(LONG_QUOTES),
-            comment: self.pick(COMMENTS),
-        }
-    }
 }
 
-/// Nothing under a sensitive name is shown.
-pub fn documents(data: &[u8]) {
-    let mut bytes = Bytes(data);
-    let style = bytes.style();
-    let text = write_document(&style, &bytes.map(4));
-    assert_hidden(&text);
-}
-
-fn assert_hidden(text: &str) {
-    let shown = shown(text);
-    assert!(
-        !shown.contains("leak"),
-        "LEAK\n{text}\n=== shown as\n{shown}"
-    );
-}
-
-/// Files that differ are never called the same, whatever is in them, and nothing in a file makes
-/// tack miss a plain secret after it.
+/// Files that differ are never called the same, whatever is in them.
 pub fn text(data: &[u8]) {
-    let mut bytes = Bytes(data);
-    let kind = bytes.below(6);
-    let Bytes(rest) = bytes;
-    let (old, new) = rest.split_at(rest.len() / 2);
+    let (old, new) = data.split_at(data.len() / 2);
     assert_eq!(compare_bytes(old, new).is_none(), old == new);
-    let secret = match kind {
-        0 => "password: leak",
-        1 => "secrets:\n  a:\n    b: leak",
-        2 => "{\"token\": [\n\"leak\"\n]}",
-        3 => "[credentials]\nuser = leak",
-        4 => "<password>\nleak\n</password>",
-        _ => "API_KEY='leak\nleak'",
-    };
-    match std::str::from_utf8(rest) {
-        Ok(text) if !text.contains("leak") => assert_hidden(&format!("{text}\n{secret}\n")),
-        _ => {}
-    }
 }
 
 /// A file that starts to name another package has changed, unless the plan lists that package.

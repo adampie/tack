@@ -207,12 +207,12 @@ pub fn attribute_names(flake: &str, output_name: &str) -> Result<Vec<String>, St
 #[derive(PartialEq, Eq)]
 enum Progress {
     /// Builds can take hours, and Nix shows how far they are and asks questions only when it writes
-    /// to the terminal itself. Nothing is hidden there.
+    /// to the terminal itself.
     Shown,
     NotShown,
 }
 
-/// Runs Nix, shows what it writes on stderr without the secrets, and returns its stdout.
+/// Runs Nix, shows what it writes on stderr, and returns its stdout.
 fn run_nix(command: &mut Command, progress: Progress) -> Result<(ExitStatus, Vec<u8>), String> {
     let failed = |error: io::Error| format!("cannot run nix: {error}");
     command.stdout(Stdio::piped());

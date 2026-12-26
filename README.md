@@ -84,9 +84,10 @@ system itself. A package or folder counts once, however many of its files change
 | Rebuilds | Packages that were built again at the same version |
 | Homebrew | Which taps, formulae, casks and Mac App Store apps are added, removed or upgraded, when you compare with the running system |
 
-**Check a plan before you share it.** tack hides values that look like passwords, tokens and keys, in
-files, names and error messages. It works by guessing and can miss some. It hides nothing in what Nix
-prints in your terminal during a build, or in what your system prints while `tack apply` switches to it.
+**Check a plan before you share it.** tack shows every changed line as it is, including passwords and
+tokens if your configuration holds any. Files that Nix builds can be read by anyone on the machine, so
+keep secrets out of them, for example with [sops-nix](https://github.com/Mic92/sops-nix) or
+[agenix](https://github.com/ryantm/agenix).
 
 ## Not in the plan yet
 

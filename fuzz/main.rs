@@ -16,8 +16,6 @@ mod diff;
 mod homebrew;
 #[path = "../src/nix.rs"]
 mod nix;
-#[path = "../src/redact.rs"]
-mod redact;
 #[path = "../src/render.rs"]
 mod render;
 #[path = "../src/safe.rs"]
@@ -30,7 +28,6 @@ static TARGET: LazyLock<String> =
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
     match TARGET.as_str() {
-        "documents" => fuzzing::documents(data),
         "text" => fuzzing::text(data),
         "references" => fuzzing::references(data),
         "systems" => fuzzing::systems(data, check_plan),

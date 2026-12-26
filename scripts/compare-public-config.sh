@@ -109,16 +109,6 @@ check plan "$work/old" "$work/new"
 check back "$work/new" "$work/old"
 check same "$work/new" "$work/new"
 
-gitleaks=$(nix build --no-link --print-out-paths --inputs-from . 'nixpkgs#gitleaks')
-for name in plan back; do
-  if ! "$gitleaks/bin/gitleaks" stdin --no-banner --log-level error --redact \
-    --report-format json --report-path "$work/leaks" <"$work/$name" >/dev/null; then
-    echo "The plan holds text that looks like a secret. Which kinds, and how often:" >&2
-    grep -oE '"RuleID": *"[^"]*"' "$work/leaks" | sort | uniq -c >&2
-    failed=1
-  fi
-done
-
 if [ -n "${TACK_SHOW_DETAILS:-}" ]; then
   cat "$work/plan"
 fi

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fuzzes one part of tack, guided by which code each input reaches: documents (masking), text (odd
-# files), references (store paths in files) or systems (whole plans). It stops at the first failure.
+# Fuzzes one part of tack, guided by which code each input reaches: text (odd files),
+# references (store paths in files) or systems (whole plans). It stops at the first failure.
 # Usage: scripts/fuzz-guided.sh <target> [seconds] [seed] [processes]
 set -euo pipefail
 
