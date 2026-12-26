@@ -132,15 +132,9 @@ type ByName = BTreeMap<String, Vec<Service>>;
 #[derive(Default)]
 struct Service {
     /// Everything in it, by the name to show. The one with the name of the service is its main file.
-    files: BTreeMap<String, File>,
+    files: BTreeMap<String, Entry>,
     /// The units that start it, by the setting that does this.
     started_by: BTreeMap<&'static str, BTreeSet<String>>,
-}
-
-struct File {
-    /// The path inside the store, starting with the name of the store path.
-    origin: String,
-    entry: Entry,
 }
 
 fn read(side: &mut Side) -> Result<(ByName, ByName), String> {
@@ -222,7 +216,7 @@ fn read_folder(
     }
     for (unit, by, setting, inside, file) in starts {
         let service = found.entry(unit.clone()).or_default();
-        if is_plain_start(&unit, &file.entry, service.files.get(&unit)) {
+        if is_plain_start(&unit, &file, service.files.get(&unit)) {
             service.started_by.entry(setting).or_default().insert(by);
         } else {
             service.files.insert(inside, file);
@@ -271,7 +265,7 @@ fn resolve(
     path: &str,
     mut entry: Entry,
     covered: &mut Covered,
-) -> Result<File, String> {
+) -> Result<Entry, String> {
     let mut path = path.to_owned();
     for _ in 0..MAX_HOPS {
         if let Some((origin, inside)) = split_store_path(system, &path) {
@@ -295,11 +289,7 @@ fn resolve(
         entry = next;
         path = target;
     }
-    let origin = split_store_path(system, &path)
-        .map_or_else(String::new, |(store_path, inside)| {
-            format!("{}/{inside}", store_path.name())
-        });
-    Ok(File { origin, entry })
+    Ok(entry)
 }
 
 /// Splits a path into its store path and the path inside that.
@@ -324,8 +314,8 @@ fn unit_type(name: &str) -> Option<&'static str> {
 }
 
 /// Whether a link in a folder such as `multi-user.target.wants` only says that the unit is started.
-fn is_plain_start(unit: &str, entry: &Entry, main: Option<&File>) -> bool {
-    let is_main = main.is_some_and(|main| main.entry == *entry);
+fn is_plain_start(unit: &str, entry: &Entry, main: Option<&Entry>) -> bool {
+    let is_main = main.is_some_and(|main| main == entry);
     let Entry::Link(target) = entry else {
         return is_main;
     };
@@ -361,16 +351,16 @@ fn add_scripts(
             continue;
         }
         for (inside, entry) in tree {
-            let (label, origin) = match inside.as_str() {
-                "" => (script.name().to_owned(), script.name().to_owned()),
-                _ => (inside.clone(), format!("{}/{inside}", script.name())),
+            let label = match inside.as_str() {
+                "" => script.name().to_owned(),
+                _ => inside.clone(),
             };
             if service.files.contains_key(&label) {
                 // It stays among the dependencies.
                 continue;
             }
             covered.entry(script.clone()).or_default().insert(inside);
-            service.files.insert(label, File { origin, entry });
+            service.files.insert(label, entry);
         }
     }
     Ok(())
@@ -384,14 +374,14 @@ impl Section {
 
 impl Service {
     fn texts(&self) -> impl Iterator<Item = &str> {
-        self.files.values().filter_map(|file| match &file.entry {
+        self.files.values().filter_map(|file| match file {
             Entry::File { bytes, .. } => std::str::from_utf8(bytes).ok(),
             Entry::Link(_) | Entry::EmptyFolder => None,
         })
     }
 
     fn state(&self, name: &str) -> State {
-        match self.files.get(name).map(|file| &file.entry) {
+        match self.files.get(name) {
             Some(Entry::Link(target)) if target == NOWHERE => State::Disabled,
             Some(Entry::Link(target)) if !target.contains('/') => State::Alias(target.clone()),
             _ => State::Present(unit_type(name).unwrap_or("service")),
@@ -411,8 +401,7 @@ impl Service {
         self.started_by == other.started_by
             && self.files.len() == other.files.len()
             && self.files.iter().zip(&other.files).all(|(file, other)| {
-                file.0 == other.0
-                    && side.entry_key(&file.1.entry) == other_side.entry_key(&other.1.entry)
+                file.0 == other.0 && side.entry_key(file.1) == other_side.entry_key(other.1)
             })
     }
 
@@ -423,7 +412,7 @@ impl Service {
                 .files
                 .iter()
                 .zip(&other.files)
-                .all(|(file, other)| file.0 == other.0 && file.1.entry == other.1.entry)
+                .all(|(file, other)| file.0 == other.0 && file.1 == other.1)
     }
 }
 
@@ -485,8 +474,7 @@ fn compare_one(
                 Detail::State(old_state.clone(), new_state.clone())
             }
             (Some(old), Some(new)) => {
-                let entries = ((&systems.old, &old.entry), (&systems.new, &new.entry));
-                match compare_entries(&new.origin, entries.0, entries.1) {
+                match compare_entries((&systems.old, old), (&systems.new, new)) {
                     Some(change) => Detail::File(change),
                     None => continue,
                 }

@@ -3,7 +3,6 @@ mod contents;
 mod diff;
 mod homebrew;
 mod nix;
-mod redact;
 mod render;
 mod safe;
 mod target;

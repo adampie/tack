@@ -379,23 +379,24 @@ fn a_script_that_switches_between_versions_both_systems_have_is_shown() {
 }
 
 #[test]
-fn a_changed_secret_is_shown_as_changed_without_its_value() {
+fn a_setting_that_looks_like_a_secret_is_shown() {
     let fixture = Fixture::new();
+    let token = "ghp_k3J9xQ2mZ8vB4nL7tR1wY6pD5sF0";
 
     let shown = fixture
         .compare_file(
-            "app.conf",
+            "secrets.conf",
             "password = hunter2\n",
-            "password = correct-horse\n",
+            &format!("password = {token}\n\"upskill@example\": true\n"),
         )
         .success();
 
-    assert!(shown.contains("- password = (sensitive value)"), "{shown}");
-    assert!(shown.contains("+ password = (sensitive value)"), "{shown}");
+    assert!(shown.contains("- password = hunter2\n"), "{shown}");
     assert!(
-        !shown.contains("hunter2") && !shown.contains("horse"),
+        shown.contains(&format!("+ password = {token}\n")),
         "{shown}"
     );
+    assert!(shown.contains("+ \"upskill@example\": true\n"), "{shown}");
 }
 
 #[test]
@@ -844,42 +845,6 @@ fn a_comma_that_moves_in_json_is_shown() {
 }
 
 #[test]
-fn a_secret_nested_in_one_long_json_line_is_hidden() {
-    let fixture = Fixture::new();
-    let json = |secret, port| {
-        let filler = "x ".repeat(100);
-        format!(
-            r#"{{"a":"{filler}","credentials":{{"files":[{{"path":"{secret}"}}]}},"port":{port}}}"#
-        )
-    };
-
-    let shown = fixture
-        .compare_file("a.json", &json("hunter1", 80), &json("hunter2", 81))
-        .success();
-
-    assert!(shown.contains("(sensitive value)"), "{shown}");
-    assert!(shown.contains(r#"+   "port":81"#), "{shown}");
-    assert!(!shown.contains("hunter"), "{shown}");
-}
-
-#[test]
-fn a_secret_nested_under_a_sensitive_key_is_hidden() {
-    let fixture = Fixture::new();
-
-    let shown = fixture
-        .compare_file(
-            "app.yaml",
-            "credentials:\n  db:\n    user: hunter1\nport: 80\n",
-            "credentials:\n  db:\n    user: hunter2\nport: 80\n",
-        )
-        .success();
-
-    assert!(shown.contains("-     (sensitive value)"), "{shown}");
-    assert!(shown.contains("+     (sensitive value)"), "{shown}");
-    assert!(!shown.contains("hunter"), "{shown}");
-}
-
-#[test]
 fn a_script_that_switches_between_rebuilt_versions_is_shown() {
     let fixture = Fixture::new();
     let script = |tool| format!("exec {}/bin/tool\n", fixture.store_path(tool).display());
@@ -900,20 +865,6 @@ fn a_script_that_switches_between_rebuilt_versions_is_shown() {
         shown.contains("+ exec /nix/store/…-tool-2.0/bin/tool"),
         "{shown}"
     );
-}
-
-#[test]
-fn files_in_a_folder_of_secrets_are_hidden() {
-    let fixture = Fixture::new();
-    fixture.file_inside("etc#old", "etc/secrets/db", "hunter1\n");
-    fixture.file_inside("etc#new", "etc/secrets/db", "hunter2\n");
-    let old = fixture.system("old", &[], &["etc#old"]);
-    let new = fixture.system("new", &[], &["etc#new"]);
-
-    let shown = fixture.compare(&old, &new).success();
-
-    assert!(shown.contains(r#"~ "etc/secrets/db""#), "{shown}");
-    assert!(!shown.contains("hunter"), "{shown}");
 }
 
 #[test]
@@ -990,27 +941,23 @@ fn a_script_that_switches_to_a_rebuilt_package_without_a_version_is_shown() {
     );
 }
 
-const TOKEN: &str = "ghp_k3J9xQ2mZ8vB4nL7tR1wY6pD5sF0";
-
 #[test]
-fn a_token_in_a_name_a_version_or_a_link_is_hidden() {
+fn names_paths_and_links_with_long_hashes_are_shown() {
     let fixture = Fixture::new();
-    fixture.file_inside("etc#old", &format!("{TOKEN}/a"), "");
-    fixture.file_inside("etc#new", &format!("b.{TOKEN}"), "");
-    fixture.link_inside("etc#old", "link", &format!("/run/{TOKEN}"));
-    fixture.link_inside("etc#new", "link", "https://bob:hunter2@example.org/");
-    fixture.link_inside("etc#old", "api-token", "hunter1");
-    fixture.link_inside("etc#new", "api-token", "hunter2");
-    let old = fixture.system("old", &["app-1.0", TOKEN], &["etc#old"]);
-    let new = fixture.system("new", &[&format!("app-2{TOKEN}")], &["etc#new"]);
+    let hash = "3830d5c3ddfd5cd38a049b759396e72e";
+    let path = format!("lib/fontconfig/cache/{hash}-le64.cache-9");
+    fixture.file_inside("cache#old", &path, "a\n");
+    fixture.file_inside("cache#new", &path, "b\n");
+    fixture.link_inside("cache#old", "api-token", "old");
+    fixture.link_inside("cache#new", "api-token", hash);
+    let old = fixture.system("old", &[], &["cache#old"]);
+    let new = fixture.system("new", &[], &["cache#new"]);
 
     let shown = fixture.compare(&old, &new).success();
 
-    for secret in ["mZ8vB4nL7", "hunter"] {
-        assert!(!shown.contains(secret), "{shown}");
-    }
+    assert!(shown.contains(&format!("~ {path:?} = ")), "{shown}");
     assert!(
-        shown.contains("Plan: 0 to add, 3 to change, 1 to remove."),
+        shown.contains(&format!("~ \"api-token\" = \"old\" -> {hash:?}")),
         "{shown}"
     );
 }
@@ -1037,29 +984,24 @@ fn a_name_cannot_fake_or_erase_a_line_of_the_plan() {
 }
 
 #[test]
-fn an_error_cannot_control_the_terminal_or_show_a_token() {
+fn an_error_cannot_control_the_terminal() {
     let fixture = Fixture::new();
     let old = fixture.system("old", &[], &[]);
-    for path in [
-        "gone\u{1b}[2K\nPlan: 0 to add",
-        "gone/https://bob:hunter2@example.org",
-        "git+https://example.org/x?token=hunter2",
-    ] {
-        let error = fixture.compare(&old, path.as_ref()).failure();
+    let path = "gone\u{1b}[2K\nPlan: 0 to add";
 
-        assert!(!error.contains('\u{1b}'), "{error:?}");
-        assert!(!error.contains("\nPlan"), "{error}");
-        assert!(!error.contains("hunter2"), "{error}");
-    }
+    let error = fixture.compare(&old, path.as_ref()).failure();
+
+    assert!(!error.contains('\u{1b}'), "{error:?}");
+    assert!(!error.contains("\nPlan"), "{error}");
 }
 
 const NIX_SAYS: &str = "\u{2022} Updated input 'a':
-    'git+https://bob:hunter2@example.org/a?rev=3ce51765a1e69f25590e2831fc5f7f289ba55da2'
-  \u{2192} 'git+https://example.org/a?access_token=hunter2&rev=9bd5e2c7886fca72f139cd8402488a2235957d41'
+    'git+https://example.org/a?ref=main&rev=3ce51765a1e69f25590e2831fc5f7f289ba55da2'
+  \u{2192} 'git+https://example.org/a?ref=main&rev=9bd5e2c7886fca72f139cd8402488a2235957d41'
 ";
 
 #[test]
-fn what_nix_says_is_shown_without_tokens() {
+fn what_nix_says_is_shown() {
     let fixture = Fixture::new();
     fixture.nix_says(NIX_SAYS);
     let folder = fixture.flake_folder();
@@ -1071,13 +1013,7 @@ fn what_nix_says_is_shown_without_tokens() {
     for args in [&["update"][..], &["plan", old, FLAKE_SYSTEM]] {
         let (_, said) = fixture.run_in(&folder, args).both();
 
-        assert_eq!(
-            said,
-            "\u{2022} Updated input 'a':
-    'git+https://bob:(sensitive value)@example.org/a?rev=3ce51765a1e69f25590e2831fc5f7f289ba55da2'
-  \u{2192} 'git+https://example.org/a?access_token=(sensitive value)&rev=9bd5e2c7886fca72f139cd8402488a2235957d41'
-"
-        );
+        assert_eq!(said, NIX_SAYS);
     }
 }
 
@@ -1417,24 +1353,4 @@ fn services_that_cannot_be_read_are_an_error() {
     let error = fixture.compare(&old, &new).failure();
 
     assert!(error.contains("cannot read"), "{error}");
-}
-
-#[test]
-fn secrets_in_services_are_hidden() {
-    let fixture = Fixture::new();
-    let add = |list: &str, secret: &str| {
-        let text = format!("Environment=\"DB_PASSWORD={secret}\"\n");
-        vec![fixture.service(list, "a.service", &text)]
-    };
-    let shown = compare_services(
-        &fixture,
-        UNITS,
-        |list| add(list, "hunter2"),
-        |list| add(list, "correct-horse"),
-    );
-    assert!(shown.contains("(sensitive value)"), "{shown}");
-    assert!(
-        !shown.contains("hunter2") && !shown.contains("horse"),
-        "{shown}"
-    );
 }

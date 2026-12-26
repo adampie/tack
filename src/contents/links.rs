@@ -49,7 +49,6 @@ pub fn compare(
         old: &systems.old,
         new: &systems.new,
         shown,
-        name: old.name(),
         left: MAX_LINKS,
         budget: Budget::new(),
         changes: BTreeMap::new(),
@@ -78,7 +77,6 @@ struct Comparison<'a> {
     old: &'a Side<'a>,
     new: &'a Side<'a>,
     shown: &'a BTreeSet<StorePath>,
-    name: &'a str,
     left: usize,
     budget: Budget,
     changes: BTreeMap<String, FileChange>,
@@ -191,12 +189,7 @@ impl Comparison<'_> {
         let (Some(old), Some(new)) = (entry(old)?, entry(new)?) else {
             return Ok(None);
         };
-        let file = format!("{}/{inside}", self.name);
-        Ok(Some(compare_entries(
-            &file,
-            (self.old, &old),
-            (self.new, &new),
-        )))
+        Ok(Some(compare_entries((self.old, &old), (self.new, &new))))
     }
 
     fn is_explained(&self, inside: &str, side: &Side, node: &Node) -> bool {

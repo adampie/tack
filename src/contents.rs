@@ -8,7 +8,6 @@ use std::path::Path;
 use similar::{Algorithm, DiffTag, capture_diff_slices, group_diff_ops};
 
 use crate::nix::{StorePath, System};
-use crate::redact::redact;
 use crate::safe;
 
 #[cfg(any(test, fuzzing))]
@@ -120,11 +119,9 @@ pub fn compare(
         _ if MANUALS.iter().any(|manual| name.ends_with(manual)) => {
             Contents::Skipped("changes to the manual not shown")
         }
-        ([old], [new]) => Contents::Changed(compare_trees(
-            name,
-            (&systems.old, old),
-            (&systems.new, new),
-        )),
+        ([old], [new]) => {
+            Contents::Changed(compare_trees((&systems.old, old), (&systems.new, new)))
+        }
         _ => Contents::Skipped("several share this name, contents not compared"),
     })
 }
@@ -221,7 +218,6 @@ fn cannot_read(path: &Path, error: &std::io::Error) -> String {
 }
 
 fn compare_trees(
-    store_name: &str,
     (old_side, old): (&Side, &Tree),
     (new_side, new): (&Side, &Tree),
 ) -> BTreeMap<String, FileChange> {
@@ -230,10 +226,7 @@ fn compare_trees(
         .into_iter()
         .filter_map(|inside| {
             let change = match (old.get(inside), new.get(inside)) {
-                (Some(old), Some(new)) => {
-                    let file = format!("{store_name}/{inside}");
-                    compare_entries(&file, (old_side, old), (new_side, new))?
-                }
+                (Some(old), Some(new)) => compare_entries((old_side, old), (new_side, new))?,
                 (Some(_), None) => FileChange::Removed,
                 (None, _) => FileChange::Added,
             };
@@ -243,7 +236,6 @@ fn compare_trees(
 }
 
 fn compare_entries(
-    file: &str,
     (old_side, old): (&Side, &Entry),
     (new_side, new): (&Side, &Entry),
 ) -> Option<FileChange> {
@@ -282,7 +274,7 @@ fn compare_entries(
                     mode.map(|mode| FileChange::Text(Vec::new(), Some(mode)))
                 };
             };
-            let lines = compare_text(file, (old_side, old), (new_side, new));
+            let lines = compare_text((old_side, old), (new_side, new));
             if !lines.is_empty() || mode.is_some() {
                 Some(FileChange::Text(lines, mode))
             } else if old_side.key(old) != new_side.key(new) {
@@ -295,11 +287,7 @@ fn compare_entries(
     }
 }
 
-fn compare_text(
-    file: &str,
-    (old_side, old): (&Side, &str),
-    (new_side, new): (&Side, &str),
-) -> Vec<Line> {
+fn compare_text((old_side, old): (&Side, &str), (new_side, new): (&Side, &str)) -> Vec<Line> {
     let keys = |side: &Side, text: &str| -> Vec<String> {
         split_lines(text)
             .iter()
@@ -311,11 +299,10 @@ fn compare_text(
         return Vec::new();
     }
     let shown = |side: &Side, text: &str| -> Vec<String> {
-        let lines: Vec<String> = split_lines(text)
+        split_lines(text)
             .iter()
             .map(|line| side.show(line))
-            .collect();
-        redact(file, &lines)
+            .collect()
     };
     let (old, new) = (shown(old_side, old), shown(new_side, new));
 

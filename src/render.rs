@@ -66,8 +66,8 @@ fn render_with(paint: &Paint, diff: &Diff, homebrew: &Homebrew) -> String {
     let mut lines = vec![format!(
         "  {} system = {} -> {}",
         paint.symbol('~'),
-        safe::file(&system.old),
-        safe::file(&system.new)
+        safe::quoted(&system.old),
+        safe::quoted(&system.new)
     )];
     let mut totals = Totals {
         change: 1,
@@ -170,7 +170,7 @@ fn render_homebrew_section(paint: &Paint, section: &homebrew::Section, lines: &m
     let keys: Vec<String> = section
         .changes
         .keys()
-        .map(|key| safe::package(key))
+        .map(|key| safe::quoted(key))
         .collect();
     let width = keys
         .iter()
@@ -178,9 +178,9 @@ fn render_homebrew_section(paint: &Paint, section: &homebrew::Section, lines: &m
         .max()
         .unwrap_or(0);
     lines.push(format!("  {} {title} = {{", paint.symbol('~')));
-    for (key, (name, change)) in keys.iter().zip(&section.changes) {
+    for (key, change) in keys.iter().zip(section.changes.values()) {
         let show = |version: &Version| match version {
-            Version::Known(version) => safe::version(name, version),
+            Version::Known(version) => safe::quoted(version),
             Version::Words(words) => format!("({words})"),
         };
         let (symbol, value) = match &change.kind {
@@ -301,7 +301,7 @@ fn render_section(paint: &Paint, title: &str, section: &Section, lines: &mut Vec
     let keys: Vec<String> = section
         .changes
         .keys()
-        .map(|key| safe::package(key))
+        .map(|key| safe::quoted(key))
         .collect();
     let width = keys
         .iter()
@@ -309,8 +309,7 @@ fn render_section(paint: &Paint, title: &str, section: &Section, lines: &mut Vec
         .max()
         .unwrap_or(0);
     lines.push(format!("  {} {title} = {{", paint.symbol('~')));
-    for (key, (name, change)) in keys.iter().zip(&section.changes) {
-        let show = |versions| show(name, versions);
+    for (key, change) in keys.iter().zip(section.changes.values()) {
         let (symbol, value) = match change {
             Change::Added(new) => ('+', show(new)),
             Change::Removed(old) => ('-', format!("{} -> null", show(old))),
@@ -320,7 +319,6 @@ fn render_section(paint: &Paint, title: &str, section: &Section, lines: &mut Vec
                     render_contents(
                         paint,
                         &format!("      {} {key:<width$} = ", paint.symbol('~')),
-                        name,
                         files,
                         lines,
                     );
@@ -385,7 +383,11 @@ fn render_services(
         ));
         return;
     }
-    let keys: Vec<String> = section.changes.keys().map(|key| safe::file(key)).collect();
+    let keys: Vec<String> = section
+        .changes
+        .keys()
+        .map(|key| safe::quoted(key))
+        .collect();
     let width = keys.iter().map(|key| key.chars().count()).max();
     let width = width.unwrap_or(0);
     lines.push(format!("  {} {title} = {{", paint.symbol('~')));
@@ -395,23 +397,23 @@ fn render_services(
             services::Change::Added(new) => {
                 let new = match new.as_slice() {
                     [State::Present(what)] => format!("(new {what})"),
-                    _ => show_states(name, new),
+                    _ => show_states(new),
                 };
                 lines.push(format!("{}{new}", start('+')));
             }
             services::Change::Removed(old) => {
-                lines.push(format!("{}{} -> null", start('-'), show_states(name, old)));
+                lines.push(format!("{}{} -> null", start('-'), show_states(old)));
             }
             services::Change::Several(old, new) => lines.push(format!(
                 "{}{} -> {} {}",
                 start('~'),
-                show_states(name, old),
-                show_states(name, new),
+                show_states(old),
+                show_states(new),
                 paint.dim("# several share this name, contents not compared")
             )),
             services::Change::Changed(details) => match details.get(name) {
                 Some(detail) if details.len() == 1 => {
-                    render_detail(paint, &start('~'), name, detail, 6, lines);
+                    render_detail(paint, &start('~'), detail, 6, lines);
                 }
                 _ => {
                     lines.push(format!("{}{{", start('~')));
@@ -426,9 +428,9 @@ fn render_services(
                         let start = format!(
                             "          {} {} = ",
                             paint.symbol(symbol),
-                            safe::file(label)
+                            safe::quoted(label)
                         );
-                        render_detail(paint, &start, label, detail, 10, lines);
+                        render_detail(paint, &start, detail, 10, lines);
                     }
                     lines.push("        }".to_owned());
                 }
@@ -447,19 +449,18 @@ fn render_services(
 fn render_detail(
     paint: &Paint,
     start: &str,
-    name: &str,
     detail: &Detail,
     indent: usize,
     lines: &mut Vec<String>,
 ) {
     let value = match detail {
-        Detail::File(change) => return render_file(paint, start, name, change, indent, lines),
+        Detail::File(change) => return render_file(paint, start, change, indent, lines),
         Detail::State(old, new) => {
-            format!("{} -> {}", show_state(name, old), show_state(name, new))
+            format!("{} -> {}", show_state(old), show_state(new))
         }
         Detail::Setting(old, new) => {
             let show = |units: &BTreeSet<String>| {
-                let units: Vec<String> = units.iter().map(|unit| safe::file(unit)).collect();
+                let units: Vec<String> = units.iter().map(|unit| safe::quoted(unit)).collect();
                 match units.as_slice() {
                     [only] => only.clone(),
                     _ => format!("[{}]", units.join(", ")),
@@ -475,8 +476,8 @@ fn render_detail(
     lines.push(format!("{start}{value}"));
 }
 
-fn show_states(name: &str, states: &[State]) -> String {
-    let shown: Vec<String> = states.iter().map(|state| show_state(name, state)).collect();
+fn show_states(states: &[State]) -> String {
+    let shown: Vec<String> = states.iter().map(show_state).collect();
     match shown.as_slice() {
         [first, rest @ ..] if !rest.is_empty() && rest.iter().all(|state| state == first) => {
             format!("{first} x{}", shown.len())
@@ -486,11 +487,11 @@ fn show_states(name: &str, states: &[State]) -> String {
     }
 }
 
-fn show_state(name: &str, state: &State) -> String {
+fn show_state(state: &State) -> String {
     match state {
         State::Present(what) => format!("({what})"),
         State::Disabled => "(disabled)".to_owned(),
-        State::Alias(unit) => format!("(alias of {})", safe::link_target(name, unit)),
+        State::Alias(unit) => format!("(alias of {})", safe::quoted(unit)),
     }
 }
 
@@ -504,12 +505,11 @@ fn count(number: usize, what: &str) -> String {
 fn render_contents(
     paint: &Paint,
     start: &str,
-    name: &str,
     files: &BTreeMap<String, FileChange>,
     lines: &mut Vec<String>,
 ) {
     match files.get("") {
-        Some(change) => render_file(paint, start, name, change, 6, lines),
+        Some(change) => render_file(paint, start, change, 6, lines),
         None => {
             lines.push(format!("{start}{{"));
             render_files(paint, files, 10, lines);
@@ -534,16 +534,15 @@ fn render_files(
             "{:indent$}{} {} = ",
             "",
             paint.symbol(symbol),
-            safe::file(name)
+            safe::quoted(name)
         );
-        render_file(paint, &start, name, change, indent, lines);
+        render_file(paint, &start, change, indent, lines);
     }
 }
 
 fn render_file(
     paint: &Paint,
     start: &str,
-    name: &str,
     change: &FileChange,
     indent: usize,
     lines: &mut Vec<String>,
@@ -552,7 +551,7 @@ fn render_file(
         FileChange::Added => return lines.push(format!("{start}(new file)")),
         FileChange::Removed => return lines.push(format!("{start}(file) -> null")),
         FileChange::Link(old, new) => {
-            let (old, new) = (safe::link_target(name, old), safe::link_target(name, new));
+            let (old, new) = (safe::quoted(old), safe::quoted(new));
             return lines.push(format!("{start}{old} -> {new}"));
         }
         FileChange::Other(what) => return lines.push(format!("{start}({what})")),
@@ -591,12 +590,12 @@ fn render_file(
     lines.push(format!("{:indent$}  EOT", ""));
 }
 
-fn show(name: &str, versions: &Versions) -> String {
+fn show(versions: &Versions) -> String {
     let shown: Vec<String> = versions
         .iter()
         .map(|(version, count)| {
             let version = match version {
-                Some(version) => safe::version(name, version),
+                Some(version) => safe::quoted(version),
                 None => "(no version)".to_owned(),
             };
             match count {

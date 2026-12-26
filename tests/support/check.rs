@@ -36,11 +36,7 @@ pub fn check(plan: &str, old: &System, new: &System) -> Vec<Problem> {
             |title: &String| title.starts_with("homebrew_") || title == "mac_app_store";
         let shown = Plan::read(plan);
         let is_only_homebrew = plan.starts_with(SAME_BUT_HOMEBREW)
-            && shown
-                .elements
-                .keys()
-                .chain(shown.masked.keys())
-                .all(is_homebrew)
+            && shown.elements.keys().all(is_homebrew)
             && plan.lines().last() == Some(&closing_line(plan, &shown, 0));
         if plan != "No changes. Both are the same system.\n" && !is_only_homebrew {
             problem("the same system is not reported as unchanged", &old.root);
@@ -141,27 +137,12 @@ fn check_section(
     let (old, new) = (by_name(old), by_name(new));
     let empty = BTreeMap::new();
     let elements = shown.elements.get(title).unwrap_or(&empty);
-    let mut masked = shown.masked.get(title).cloned().unwrap_or_default();
     let (mut unchanged, mut only_paths, mut link_folders) = (0, 0, 0);
 
     let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
     for name in &names {
         let is_link_folder = LINK_FOLDERS.contains(&name.as_str());
-        let expected = match (old.get(*name), new.get(*name)) {
-            (Some(_), None) => Some('-'),
-            (None, Some(_)) => Some('+'),
-            (Some(old), Some(new)) => (versions(old) != versions(new)
-                || !differ_only_in_store_paths(old, new, service_files))
-            .then_some('~'),
-            (None, None) => None,
-        };
-        let symbol = elements.get(*name).copied().or_else(|| {
-            let is_this = |(shown, symbol): &(String, char)| {
-                Some(*symbol) == expected && could_be(shown, name)
-            };
-            let at = masked.iter().position(is_this)?;
-            Some(masked.swap_remove(at).1)
-        });
+        let symbol = elements.get(*name).copied();
         let detail = format!("{title}: {name}");
         match (old.get(*name), new.get(*name)) {
             (Some(_), None) if symbol != Some('-') => problem("a removal is not shown", &detail),
@@ -201,9 +182,6 @@ fn check_section(
         }
     }
     for name in elements.keys().filter(|name| !names.contains(name)) {
-        problem("the plan shows a name neither system has", name);
-    }
-    for (name, _) in &masked {
         problem("the plan shows a name neither system has", name);
     }
     if shown.hidden.get(title).copied().unwrap_or_default() != (unchanged, only_paths, link_folders)
@@ -393,7 +371,6 @@ fn check_services(
 ) {
     let empty = BTreeMap::new();
     let elements = shown.elements.get(title).unwrap_or(&empty);
-    let mut masked = shown.masked.get(title).cloned().unwrap_or_default();
     let mut same = 0;
     let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
     for name in &names {
@@ -407,12 +384,7 @@ fn check_services(
             (false, _) => Some('+'),
             (true, true) => (sorted(old) != sorted(new)).then_some('~'),
         };
-        let symbol = elements.get(*name).copied().or_else(|| {
-            let at = masked
-                .iter()
-                .position(|(shown, symbol)| Some(*symbol) == expected && could_be(shown, name))?;
-            Some(masked.swap_remove(at).1)
-        });
+        let symbol = elements.get(*name).copied();
         let detail = format!("{title}: {name}");
         match (expected, symbol) {
             (None, None) => same += 1,
@@ -429,9 +401,6 @@ fn check_services(
     for name in elements.keys().filter(|name| !names.contains(name)) {
         problem("the plan shows a name neither system has", name);
     }
-    for (name, _) in &masked {
-        problem("the plan shows a name neither system has", name);
-    }
     let (unchanged, only_paths, _) = shown.hidden.get(title).copied().unwrap_or_default();
     if unchanged + only_paths != same {
         let detail = format!("{title}: {same} the same");
@@ -445,8 +414,6 @@ fn check_services(
 struct Plan {
     /// The symbol of each name, by section.
     elements: BTreeMap<String, BTreeMap<String, char>>,
-    /// The names that tack hid all or part of, with their symbols, by section.
-    masked: BTreeMap<String, Vec<(String, char)>>,
     /// How many elements each section says are unchanged, changed only in store paths, and are link
     /// folders that were rebuilt.
     hidden: BTreeMap<String, (usize, usize, usize)>,
@@ -458,11 +425,6 @@ impl Plan {
     /// Whether any section shows this name as a change.
     fn names(&self, name: &str) -> bool {
         self.elements.values().any(|names| names.contains_key(name))
-            || self
-                .masked
-                .values()
-                .flatten()
-                .any(|(masked, _)| could_be(masked, name))
     }
 
     fn read(plan: &str) -> Self {
@@ -483,11 +445,6 @@ impl Plan {
                 read.hidden.insert(section.to_owned(), hidden(note));
             } else if let Some((symbol, name)) = element(line) {
                 read.symbols.push(symbol);
-                if name.contains(MASK) {
-                    let masked = read.masked.entry(section.to_owned()).or_default();
-                    masked.push((name.to_owned(), symbol));
-                    continue;
-                }
                 read.elements
                     .entry(section.to_owned())
                     .or_default()
@@ -524,16 +481,6 @@ fn linked_packages(profiles: &BTreeSet<&String>) -> BTreeSet<String> {
         read(Path::new(profile), &mut names);
     }
     names
-}
-
-/// What tack shows instead of a name, or a part of one, that looks like a secret.
-const MASK: &str = "(sensitive value)";
-
-/// Whether tack can have hidden a part of `name` to show `masked`.
-fn could_be(masked: &str, name: &str) -> bool {
-    let (start, rest) = masked.split_once(MASK).unwrap_or((masked, ""));
-    let end = rest.rsplit(MASK).next().unwrap_or_default();
-    name.len() >= start.len() + end.len() && name.starts_with(start) && name.ends_with(end)
 }
 
 fn element(line: &str) -> Option<(char, &str)> {
