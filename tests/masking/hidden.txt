@@ -2361,3 +2361,18 @@ nmcli con modify a wifi-sec.psk @S@
 nmcli con modify a vpn.secrets "x=@S@"
 ==== bin/run
 TS_AUTHKEY=@S@ tailscaled
+==== settings.json
+{ "token@example": "@S@" }
+==== settings.json
+  "secret/data/app": {
+    "a": "@S@"
+  },
+==== settings.json
+  "wifipsk@example":
+    "@S@",
+==== bin/run
+WIFIPSK=@S@
+==== bin/run
+tokenizer_token=@S@
+==== settings.json
+"password @S@": true
