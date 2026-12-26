@@ -73,6 +73,17 @@ const WORDS: &[&str] = &[
     "id_ed25519",
 ];
 
+/// Ordinary words that start with a sensitive one.
+const LONGER_WORDS: &[&str] = &[
+    "secretary",
+    "secretariat",
+    "tokeniz",
+    "tokenise",
+    "tokenisation",
+    "tokenising",
+    "cookiecutter",
+];
+
 /// Sensitive only right before a value, because they are ordinary words in a sentence or a path.
 const SPACED_WORDS: &[&str] = &[
     "api key",
@@ -294,10 +305,28 @@ pub fn find(line: &str, from: usize, context: Context) -> Option<Name> {
         };
         match end_of_mention(line, name) {
             Some(end) if end > at && mentions < MAX_MENTIONS => at = end,
-            _ => return Some(name),
+            _ => {
+                return Some(Name {
+                    end: end_of_key(line, name).unwrap_or(name.end),
+                    ..name
+                });
+            }
         }
     }
     None
+}
+
+/// Where a key in quotes ends that goes on after the name, as in `"token-counter@example": true`.
+/// Otherwise the rest of the key would count as the value.
+fn end_of_key(line: &str, name: Name) -> Option<usize> {
+    let is_key = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '@' | '/');
+    let before = line[..name.start].trim_end_matches(is_key);
+    let quote = before.chars().next_back()?;
+    let rest = &line[name.end..];
+    let after = rest.trim_start_matches(is_key);
+    let end = line.len() - after.len();
+    (matches!(quote, '"' | '\'') && after.starts_with(quote) && is_assigned(line, end))
+        .then_some(end)
 }
 
 pub fn has_any(line: &str) -> bool {
@@ -307,14 +336,45 @@ pub fn has_any(line: &str) -> bool {
 /// Whether a text is a sensitive name itself, as in `"name": "DB_PASSWORD"`.
 pub fn is_sensitive(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    WORDS
-        .iter()
-        .chain(SPACED_WORDS)
-        .any(|word| lower.contains(word))
+    let has_word = WORDS.iter().any(|word| {
+        lower
+            .match_indices(word)
+            .any(|(start, _)| !is_in_ordinary_word(name, &lower, start))
+    });
+    has_word
+        || SPACED_WORDS.iter().any(|word| lower.contains(word))
         || name
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
             .filter_map(kind_of)
             .any(|(_, is_vague)| !is_vague)
+}
+
+/// Whether a word from `WORDS` is only a piece of an ordinary word, such as `psk` in `upskill` and
+/// `httpSkipVerify`, and `token` in `tokenizer`.
+fn is_in_ordinary_word(text: &str, lower: &str, start: usize) -> bool {
+    let rest = &lower[start..];
+    if LONGER_WORDS.iter().any(|word| rest.starts_with(word)) {
+        return true;
+    }
+    let Some(after) = rest.strip_prefix("psk") else {
+        return false;
+    };
+    // `psk` is in many words because `skill`, `skip` and `sky` can follow a `p`. A key is at the start
+    // or the end of a word, as in `pskFile` and `wifipsk`, or capitals set it apart, as in
+    // `wifiPskId` and `wifipskId`.
+    let bytes = text.as_bytes();
+    let before = start.checked_sub(1).map(|at| bytes[at]);
+    let starts_with_capital = bytes[start].is_ascii_uppercase()
+        && (bytes[start + 1].is_ascii_lowercase()
+            || before.is_some_and(|before| before.is_ascii_lowercase()));
+    let ends_before_capital = bytes[start + 2].is_ascii_lowercase()
+        && bytes
+            .get(start + 3)
+            .is_some_and(|next| next.is_ascii_uppercase());
+    before.is_some_and(|before| before.is_ascii_alphabetic())
+        && after.starts_with(['a', 'e', 'i', 'u', 'y'])
+        && !starts_with_capital
+        && !ends_before_capital
 }
 
 fn find_word(line: &str, lower: &str, from: usize) -> Option<Name> {
@@ -328,7 +388,9 @@ fn find_word(line: &str, lower: &str, from: usize) -> Option<Name> {
                 .max()
         };
         let spaced = || length_of(SPACED_WORDS).filter(|length| is_assigned(line, start + length));
-        let length = length_of(WORDS).or_else(spaced)?;
+        let length = length_of(WORDS)
+            .filter(|_| !is_in_ordinary_word(line, lower, start))
+            .or_else(spaced)?;
         Some((start, start + length))
     };
     (from..lower.len())
@@ -637,6 +699,15 @@ mod tests {
             "wep_key0",
             "smtpAuth",
             "login_otp",
+            "wifipsk",
+            "wifipskfile",
+            "wifiPskId",
+            "wifipskId",
+            "WPAPskInfo",
+            "WPA_PSK",
+            "psks",
+            "tokenizer_token",
+            "upskillToken",
         ] {
             assert!(is_sensitive(name), "{name}");
         }
@@ -652,6 +723,12 @@ mod tests {
             "author",
             "spinner",
             "compat",
+            "upskill",
+            "UPSKILL",
+            "httpSkipVerify",
+            "topsky",
+            "secretary",
+            "tokenizer",
         ] {
             assert!(!is_sensitive(name), "{name}");
         }

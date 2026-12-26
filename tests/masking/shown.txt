@@ -210,3 +210,18 @@ KEYTIMEOUT=1
 cd "$OLDPWD"
 dir=$(pwd)
 echo $PWD
+==== settings.json
+{
+  "enabledPlugins": {
+    "pr@example": true,
+    "toil@example": true,
+    "upskill@example": true,
+    "secret-scan@example": true,
+    "token-counter@example": false,
+    "cookie.consent": true
+  },
+  "httpSkipVerify": "never here",
+  "secretary": "Ann Example",
+  "tokenizer": "bert base",
+  "model": "a b"
+}
