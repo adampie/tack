@@ -512,15 +512,48 @@ fn render_contents(
         Some(change) => render_file(paint, start, change, 6, lines),
         None => {
             lines.push(format!("{start}{{"));
-            render_files(paint, files, 10, lines);
+            let (caches, others): (Vec<_>, Vec<_>) = files.iter().partition(|(name, change)| {
+                matches!(change, FileChange::Added | FileChange::Removed) && is_font_cache(name)
+            });
+            render_files(paint, others, 10, lines);
+            if !caches.is_empty() {
+                let is_added = |(_, change): &&(_, &FileChange)| **change == FileChange::Added;
+                let added = caches.iter().filter(is_added).count();
+                let counts: Vec<String> = [(added, "added"), (caches.len() - added, "removed")]
+                    .iter()
+                    .filter(|(number, _)| *number > 0)
+                    .map(|(number, what)| format!("{number} {what}"))
+                    .collect();
+                let plural = if caches.len() == 1 { "" } else { "s" };
+                let note = format!("# ({} font cache file{plural} hidden)", join(&counts));
+                lines.push(format!("            {}", paint.dim(&note)));
+            }
             lines.push("        }".to_owned());
         }
     }
 }
 
-fn render_files(
+/// Whether fontconfig made this file, such as `3830d5c3ddfd5cd38a049b759396e72e-le64.cache-9`. The
+/// name is a hash of the path of a folder of fonts, so a rebuilt font package gives it another one,
+/// and the names say nothing to people.
+fn is_font_cache(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    let Some((hash, rest)) = name.split_once('-') else {
+        return false;
+    };
+    let Some((system, version)) = rest.split_once(".cache-") else {
+        return false;
+    };
+    hash.len() == 32
+        && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && (system.starts_with("le") || system.starts_with("be"))
+        && !version.is_empty()
+        && version.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn render_files<'a>(
     paint: &Paint,
-    files: &BTreeMap<String, FileChange>,
+    files: impl IntoIterator<Item = (&'a String, &'a FileChange)>,
     indent: usize,
     lines: &mut Vec<String>,
 ) {
