@@ -70,7 +70,8 @@ Two things to know about flakes:
 
 `+` is added, `-` is removed and `~` is changed. Anything that stayed the same is counted, not listed. So
 are files where only the paths of packages changed, and the folders of links that make up a profile, such
-as `system-path`, when the changes listed above explain them. The last line counts the changes, including the
+as `system-path`, when the changes listed above explain them. Font cache files that were added or removed
+are counted too, because their names are only hashes. The last line counts the changes, including the
 system itself. A package or folder counts once, however many of its files changed.
 
 | In the plan | What you see |

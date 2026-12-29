@@ -963,6 +963,42 @@ fn names_paths_and_links_with_long_hashes_are_shown() {
 }
 
 #[test]
+fn font_caches_that_were_made_again_are_counted() {
+    let fixture = Fixture::new();
+    let cache = |id: &str| format!("lib/fontconfig/cache/{}-le64.cache-9", id.repeat(32));
+    for id in ["a", "b"] {
+        fixture.file_inside("fonts#old", &cache(id), "old\n");
+    }
+    fixture.file_inside("fonts#new", &cache("c"), "new\n");
+    fixture.file_inside("fonts#new", "lib/fontconfig/cache/mine.cache-9", "new\n");
+    fixture.file_inside("one#old", "a", "a\n");
+    fixture.file_inside("one#new", "a", "a\n");
+    fixture.file_inside("one#new", &cache("d"), "new\n");
+    let old = fixture.system("old", &[], &["fonts#old", "one#old"]);
+    let new = fixture.system("new", &[], &["fonts#new", "one#new"]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    assert!(
+        shown.contains(
+            "= {
+          + \"lib/fontconfig/cache/mine.cache-9\" = (new file)
+            # (1 added and 2 removed font cache files hidden)
+        }"
+        ),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("= {\n            # (1 added font cache file hidden)\n        }"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Plan: 0 to add, 3 to change, 0 to remove."),
+        "{shown}"
+    );
+}
+
+#[test]
 fn a_name_cannot_fake_or_erase_a_line_of_the_plan() {
     let fixture = Fixture::new();
     let name = "a\r\u{1b}[2K\u{1b}[1A\n    }\n\nPlan: 0 to add\u{202e}";
