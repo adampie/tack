@@ -63,7 +63,15 @@ impl Machine {
             ),
             Homebrew::Compared(_) | Homebrew::NotManaged => {}
         }
-        text.push_str("\nApply this plan? Only \"yes\" is accepted: ");
+        let what = if old.root == new.root {
+            "apply the running system again"
+        } else {
+            "switch this machine to the system above"
+        };
+        text.push_str(&format!(
+            "\nDo you want to apply this plan?\n  tack will {what}.\n  Only \"yes\" will be accepted.\n\n  \
+             Enter a value: "
+        ));
         write(output, &text)?;
 
         let mut answer = String::new();
@@ -73,6 +81,8 @@ impl Machine {
         if answer.trim() != "yes" {
             return Err("not applied, and nothing was changed".to_owned());
         }
+        // Keeps what sudo and the switch print apart from the question.
+        write(output, "\n")?;
         self.check_still_running(old)?;
 
         match platform {
@@ -312,9 +322,14 @@ mod tests {
         let (result, output) = fixture.apply("yes\n");
 
         assert_eq!(result, Ok(()));
-        assert!(output.starts_with("the plan\n"), "{output}");
         let new = fixture.new.root.path();
-        assert!(output.ends_with(&format!("Applied {new}\n")), "{output}");
+        assert_eq!(
+            output,
+            format!(
+                "the plan\n\nDo you want to apply this plan?\n  tack will switch this machine to the system \
+                 above.\n  Only \"yes\" will be accepted.\n\n  Enter a value: \n\nApplied {new}\n"
+            )
+        );
         assert_eq!(
             fixture.ran(),
             [format!(
@@ -408,6 +423,11 @@ mod tests {
             "{output}"
         );
         assert!(!output.contains("next boot"), "{output}");
+        assert!(
+            output.contains("apply the running system again"),
+            "{output}"
+        );
+        assert!(!output.contains("system above"), "{output}");
         assert_eq!(fixture.ran().len(), 2);
     }
 
