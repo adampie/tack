@@ -278,6 +278,9 @@ fn render_section(paint: &Paint, title: &str, section: &Section, lines: &mut Vec
     if section.unchanged > 0 {
         hidden.push(count(section.unchanged, "unchanged element"));
     }
+    if section.rebuilt > 0 {
+        hidden.push(count(section.rebuilt, "rebuilt element"));
+    }
     if section.same_contents > 0 {
         hidden.push(count(
             section.same_contents,

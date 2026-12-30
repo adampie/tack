@@ -31,11 +31,20 @@ pub fn is_link_folder(name: &str) -> bool {
     name == SYSTEM_PROFILE || USER_PROFILES.contains(&name)
 }
 
-/// Finds what changed in a folder of links for another reason than the store paths in `shown`, which
-/// the plan shows as changes. `Same` means that they explain everything.
+/// The store paths that can be the reason for a change in a folder of links.
+#[derive(Default)]
+pub struct Explained {
+    /// The plan names these as changes.
+    pub shown: BTreeSet<StorePath>,
+    /// The plan only counts these packages, so a link that starts to lead to one is worth showing.
+    pub rebuilt: BTreeSet<StorePath>,
+}
+
+/// Finds what changed in a folder of links for another reason than the store paths in `explained`.
+/// `Same` means that they explain everything.
 pub fn compare(
     systems: &Systems,
-    shown: &BTreeSet<StorePath>,
+    explained: &Explained,
     old: &[&StorePath],
     new: &[&StorePath],
 ) -> Result<Contents, String> {
@@ -48,7 +57,7 @@ pub fn compare(
     let mut comparison = Comparison {
         old: &systems.old,
         new: &systems.new,
-        shown,
+        explained,
         left: MAX_LINKS,
         budget: Budget::new(),
         changes: BTreeMap::new(),
@@ -76,7 +85,7 @@ enum Node {
 struct Comparison<'a> {
     old: &'a Side<'a>,
     new: &'a Side<'a>,
-    shown: &'a BTreeSet<StorePath>,
+    explained: &'a Explained,
     left: usize,
     budget: Budget,
     changes: BTreeMap<String, FileChange>,
@@ -95,7 +104,9 @@ impl Comparison<'_> {
         self.left = left;
         let (old_side, new_side) = (self.old, self.new);
         if let (Some(Node::Link(old)), Some(Node::Link(new))) = (&old, &new)
-            && (old == new || old_side.key(old) == new_side.key(new))
+            && (old == new
+                || old_side.key(old) == new_side.key(new)
+                || self.leads_to_rebuild(old, new))
         {
             return Ok(true);
         }
@@ -192,16 +203,28 @@ impl Comparison<'_> {
         Ok(Some(compare_entries((self.old, &old), (self.new, &new))))
     }
 
+    /// Whether both links lead to the same place in two builds of one package.
+    fn leads_to_rebuild(&self, old: &str, new: &str) -> bool {
+        let is_rebuilt = |side: &Side, target: &str| {
+            let path = side.own.path_at_start(target);
+            path.is_some_and(|path| self.explained.rebuilt.contains(&path))
+        };
+        is_rebuilt(self.old, old)
+            && is_rebuilt(self.new, new)
+            && self.old.show(old) == self.new.show(new)
+    }
+
     fn is_explained(&self, inside: &str, side: &Side, node: &Node) -> bool {
         match node {
             Node::Link(target) => side
                 .own
                 .path_at_start(target)
-                .is_some_and(|path| self.shown.contains(&path)),
+                .is_some_and(|path| self.explained.shown.contains(&path)),
             Node::File(_) => {
                 let is_index = inside.starts_with(MIME_INDEXES)
                     || INDEXES.iter().any(|index| inside.ends_with(index));
-                is_index && !self.shown.is_empty()
+                let Explained { shown, rebuilt } = self.explained;
+                is_index && !(shown.is_empty() && rebuilt.is_empty())
             }
             Node::Folder(_) => false,
         }

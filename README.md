@@ -69,10 +69,11 @@ Two things to know about flakes:
 ## Reading a plan
 
 `+` is added, `-` is removed and `~` is changed. Anything that stayed the same is counted, not listed. So
-are files where only the paths of packages changed, and the folders of links that make up a profile, such
-as `system-path`, when the changes listed above explain them. Font cache files that were added or removed
-are counted too, because their names are only hashes. The last line counts the changes, including the
-system itself. A package or folder counts once, however many of its files changed.
+are packages that were built again at the same version, because one update can rebuild hundreds. The same
+goes for files where only the paths of packages changed, and the folders of links that make up a profile,
+such as `system-path`, when the changes listed above explain them. Font cache files that were added or
+removed are counted too, because their names are only hashes. The last line counts the changes that are
+listed, and the system itself. A package or folder counts once, however many of its files changed.
 
 | In the plan | What you see |
 | --- | --- |
@@ -82,7 +83,7 @@ system itself. A package or folder counts once, however many of its files change
 | User services | The same for what runs when someone logs in, such as launch agents and Home Manager's services, for all users together |
 | Dependencies | The same for everything else the system needs, such as libraries |
 | Config files and scripts | The lines that changed |
-| Rebuilds | Packages that were built again at the same version |
+| Rebuilds | How many packages were built again at the same version |
 | Homebrew | Which taps, formulae, casks and Mac App Store apps are added, removed or upgraded, when you compare with the running system |
 
 **Check a plan before you share it.** tack shows every changed line as it is, including passwords and
@@ -94,6 +95,7 @@ keep secrets out of them, for example with [sops-nix](https://github.com/Mic92/s
 
 - **The contents of new and removed files**, which are only named today
 - **What changed in the manuals** of NixOS, nix-darwin and Home Manager, which are only counted
+- **The names of rebuilt packages**, which are only counted
 - **What changed inside a package** that was rebuilt at the same version, or in a service that comes with a package
 - **Homebrew's own changes to its services and links**
 - **VS Code extensions, Go packages and Cargo crates** that Homebrew installs, which are only mentioned

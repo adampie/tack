@@ -29,11 +29,10 @@ fn a_changed_system_is_shown_like_an_opentofu_plan() {
         r#"  ~ system = "{}" -> "{}"
 
   ~ packages = {{
-      ~ "git"     = "2.47.0" # rebuilt
       ~ "hello"   = "0.0.1" -> "0.0.3"
       + "ripgrep" = "14.1.0"
       - "vim"     = "9.1" -> null
-        # (1 unchanged element hidden)
+        # (1 unchanged element and 1 rebuilt element hidden)
     }}
 
   ~ dependencies = {{
@@ -43,7 +42,7 @@ fn a_changed_system_is_shown_like_an_opentofu_plan() {
         # (1 unchanged element and 1 rebuilt link folder hidden)
     }}
 
-Plan: 2 to add, 4 to change, 2 to remove.
+Plan: 2 to add, 3 to change, 2 to remove.
 "#,
         old.display(),
         new.display()
@@ -748,6 +747,69 @@ fn links_that_change_for_another_reason_are_shown() {
         }
 "#;
     assert!(shown.contains(expected), "{shown}");
+}
+
+#[test]
+fn a_link_that_moves_to_a_package_that_is_only_counted_is_shown() {
+    let fixture = Fixture::new();
+    for id in ["old", "new"] {
+        let (git, jq) = (format!("git-1.0#{id}"), format!("jq-1.0#{id}"));
+        for package in [&git, &jq] {
+            fixture.file_inside(package, "bin/shared", "");
+            fixture.file_inside(package, "bin/own", "");
+        }
+        let shared = if id == "old" { &git } else { &jq };
+        let profile = format!("system-path#{id}");
+        profile_links(&fixture, &profile, &[("bin/shared", shared)]);
+        fixture.link_inside(
+            &profile,
+            "bin/git",
+            fixture.store_path(&git).join("bin/own").to_str().unwrap(),
+        );
+        // This is made from the files of all packages.
+        fixture.file_inside(&profile, "share/info/dir", id);
+    }
+    let old = fixture.system("old", &["git-1.0#old", "jq-1.0#old"], &[]);
+    let new = fixture.system("new", &["git-1.0#new", "jq-1.0#new"], &[]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    let expected = r#"
+    # packages (2 rebuilt elements hidden)
+
+  ~ dependencies = {
+      ~ "system-path" = {
+          ~ "bin/shared" = "/nix/store/…-git-1.0/bin/shared" -> "/nix/store/…-jq-1.0/bin/shared"
+        }
+    }
+
+Plan: 0 to add, 2 to change, 0 to remove.
+"#;
+    assert!(shown.ends_with(expected), "{shown}");
+}
+
+#[test]
+fn links_to_a_build_that_was_already_a_dependency_are_not_shown() {
+    let fixture = Fixture::new();
+    for id in ["old", "new"] {
+        let package = format!("git-1.0#{id}");
+        fixture.file_inside(&package, "bin/git", "");
+        let profile = format!("system-path#{id}");
+        profile_links(&fixture, &profile, &[("bin/git", &package)]);
+    }
+    let old = fixture.system("old", &["git-1.0#old"], &["git-1.0#new"]);
+    let new = fixture.system("new", &["git-1.0#new"], &[]);
+
+    let shown = fixture.compare(&old, &new).success();
+
+    assert!(
+        shown.contains("# packages (1 rebuilt element hidden)"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("# dependencies (1 rebuilt link folder hidden)"),
+        "{shown}"
+    );
 }
 
 #[test]

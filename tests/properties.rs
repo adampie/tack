@@ -110,14 +110,13 @@ fn names(names: &BTreeSet<String>) -> Vec<&str> {
     names.iter().map(String::as_str).collect()
 }
 
-/// `=` stands for a package that was built again at the same version, which has no symbol of its own.
-const REBUILT: char = '=';
-
 /// The changes in one section, by name, and how many names it only counts.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Section {
     changes: BTreeMap<String, char>,
     hidden: usize,
+    /// Packages that were built again at the same version.
+    rebuilt: usize,
 }
 
 impl Section {
@@ -143,12 +142,11 @@ impl Section {
                 versions.map(str::to_owned).collect()
             };
             let is_rebuilt = old != new && versions(&old) == versions(&new);
-            let symbol = if is_rebuilt {
-                Some(REBUILT)
+            if is_rebuilt {
+                section.rebuilt += 1;
             } else {
-                symbol(&old, &new)
-            };
-            section.add(&each, symbol);
+                section.add(&each, symbol(&old, &new));
+            }
         }
         section
     }
@@ -244,22 +242,23 @@ fn sections(plan: &str) -> BTreeMap<&'static str, Section> {
             continue;
         };
         if line.starts_with("    # ") || line.starts_with("        # (") {
-            // Such as "1 unchanged element and 2 rebuilt link folders".
-            let numbers = line
-                .split(|c: char| !c.is_ascii_digit())
-                .filter_map(|word| word.parse::<usize>().ok());
-            section.hidden += numbers.sum::<usize>();
+            // Such as "1 unchanged element, 3 rebuilt elements and 2 rebuilt link folders".
+            for part in line.split(" and ").flat_map(|part| part.split(", ")) {
+                let number = part
+                    .split(|c: char| !c.is_ascii_digit())
+                    .find_map(|word| word.parse::<usize>().ok());
+                if part.contains("rebuilt element") {
+                    section.rebuilt += number.unwrap();
+                } else {
+                    section.hidden += number.unwrap_or_default();
+                }
+            }
         } else if let Some(change) = line.strip_prefix("      ")
             && let Some((symbol, rest)) = change.split_once(" \"")
             && let ["+" | "-" | "~"] = [symbol]
         {
             let name = rest.split_once('"').unwrap().0;
-            let symbol = if rest.contains("# rebuilt") {
-                assert_eq!(symbol, "~", "{line}");
-                REBUILT
-            } else {
-                symbol.chars().next().unwrap()
-            };
+            let symbol = symbol.chars().next().unwrap();
             let before = section.changes.insert(name.to_owned(), symbol);
             assert_eq!(before, None, "{name} is there twice in {plan}");
         }
@@ -316,7 +315,7 @@ proptest! {
         let total = format!(
             "\nPlan: {} to add, {} to change, {} to remove.\n",
             count('+'),
-            count('~') + count(REBUILT) + 1,
+            count('~') + 1,
             count('-')
         );
         prop_assert!(plan.ends_with(&total), "expected {total} in {plan}");
