@@ -2,10 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::ops::Range;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use similar::{Algorithm, DiffTag, capture_diff_slices, group_diff_ops};
+use similar::{Algorithm, DiffOp, DiffTag, capture_diff, group_diff_ops};
 
 use crate::nix::{StorePath, System};
 use crate::safe;
@@ -114,6 +115,13 @@ pub fn compare(
         twin.map(|at| (new.swap_remove(at), new_keys.swap_remove(at)))
             .is_none()
     });
+    // Only after that, because a file can also be the same as one that has a better match.
+    old.retain(|old| {
+        let twin = new
+            .iter()
+            .position(|new| is_same_tree((&systems.old, old), (&systems.new, new)));
+        twin.map(|at| new.swap_remove(at)).is_none()
+    });
     Ok(match (old.as_slice(), new.as_slice()) {
         ([], []) => Contents::Same,
         _ if MANUALS.iter().any(|manual| name.ends_with(manual)) => {
@@ -217,6 +225,79 @@ fn cannot_read(path: &Path, error: &std::io::Error) -> String {
     format!("cannot read {}: {error}", safe::path(path))
 }
 
+fn is_same_tree((old_side, old): (&Side, &Tree), (new_side, new): (&Side, &Tree)) -> bool {
+    old.len() == new.len()
+        && old
+            .iter()
+            .zip(new)
+            .all(|(old, new)| old.0 == new.0 && is_same_entry((old_side, old.1), (new_side, new.1)))
+}
+
+fn is_same_entry((old_side, old): (&Side, &Entry), (new_side, new): (&Side, &Entry)) -> bool {
+    match (old, new) {
+        (
+            Entry::File {
+                bytes: old,
+                executable: old_mode,
+            },
+            Entry::File {
+                bytes: new,
+                executable: new_mode,
+            },
+        ) => old_mode == new_mode && is_same_bytes((old_side, old), (new_side, new)),
+        (Entry::Link(old), Entry::Link(new)) => is_same_text((old_side, old), (new_side, new)),
+        (Entry::EmptyFolder, Entry::EmptyFolder) => true,
+        _ => false,
+    }
+}
+
+/// Whether two texts differ in nothing but store paths that are listed as changes.
+fn is_same_text((old_side, old): (&Side, &str), (new_side, new): (&Side, &str)) -> bool {
+    let (mut old, mut new) = (old_side.pieces(old), new_side.pieces(new));
+    loop {
+        let is_same = match (old.next(), new.next()) {
+            (None, None) => return true,
+            (Some((old, old_path)), Some((new, new_path))) => {
+                old == new
+                    && match (old_path, new_path) {
+                        (None, None) => true,
+                        (Some(old), Some(new)) => is_same_path((old_side, &old), (new_side, &new)),
+                        _ => false,
+                    }
+            }
+            _ => false,
+        };
+        if !is_same {
+            return false;
+        }
+    }
+}
+
+/// The same as comparing keys, but it also knows a package that was built again while the other
+/// system keeps the old build too. Keys cannot tell, because the build that stays is the same as the
+/// new one, and the new one is the same as an older version, but the build that stays is not.
+fn is_same_path(
+    (old_side, old): (&Side, &StorePath),
+    (new_side, new): (&Side, &StorePath),
+) -> bool {
+    // When both systems have both, no other line of the plan says that anything changed.
+    let is_listed = !old_side.other.closure.contains(old) || !new_side.other.closure.contains(new);
+    (is_listed && old.full_name() == new.full_name())
+        || old_side.key(old.path()) == new_side.key(new.path())
+}
+
+fn is_same_bytes((old_side, old): (&Side, &[u8]), (new_side, new): (&Side, &[u8])) -> bool {
+    if let (Ok(old), Ok(new)) = (std::str::from_utf8(old), std::str::from_utf8(new)) {
+        return is_same_text((old_side, old), (new_side, new));
+    }
+    is_same_text((old_side, &characters(old)), (new_side, &characters(new)))
+}
+
+/// One character per byte, so nothing is lost by treating it as text.
+fn characters(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| char::from(*byte)).collect()
+}
+
 fn compare_trees(
     (old_side, old): (&Side, &Tree),
     (new_side, new): (&Side, &Tree),
@@ -241,7 +322,7 @@ fn compare_entries(
 ) -> Option<FileChange> {
     match (old, new) {
         (Entry::EmptyFolder, Entry::EmptyFolder) => None,
-        (Entry::Link(old), Entry::Link(new)) => (old_side.key(old) != new_side.key(new))
+        (Entry::Link(old), Entry::Link(new)) => (!is_same_text((old_side, old), (new_side, new)))
             .then(|| FileChange::Link(old_side.show(old), new_side.show(new))),
         (
             Entry::File {
@@ -268,16 +349,16 @@ fn compare_entries(
                     .filter(|text| !text.contains('\0'))
             };
             let (Some(old), Some(new)) = (text(old), text(new)) else {
-                return if old_side.key_of_bytes(old) != new_side.key_of_bytes(new) {
-                    Some(FileChange::Other("binary contents changed"))
-                } else {
+                return if is_same_bytes((old_side, old), (new_side, new)) {
                     mode.map(|mode| FileChange::Text(Vec::new(), Some(mode)))
+                } else {
+                    Some(FileChange::Other("binary contents changed"))
                 };
             };
             let lines = compare_text((old_side, old), (new_side, new));
             if !lines.is_empty() || mode.is_some() {
                 Some(FileChange::Text(lines, mode))
-            } else if old_side.key(old) != new_side.key(new) {
+            } else if !is_same_text((old_side, old), (new_side, new)) {
                 Some(FileChange::Other("only line endings changed"))
             } else {
                 None
@@ -288,25 +369,23 @@ fn compare_entries(
 }
 
 fn compare_text((old_side, old): (&Side, &str), (new_side, new): (&Side, &str)) -> Vec<Line> {
-    let keys = |side: &Side, text: &str| -> Vec<String> {
-        split_lines(text)
-            .iter()
-            .map(|line| side.key(line))
-            .collect()
+    let (old, new) = (split_lines(old), split_lines(new));
+    let keys = |side: &Side, lines: &[String]| -> Vec<String> {
+        lines.iter().map(|line| side.key(line)).collect()
     };
-    let (old_keys, new_keys) = (keys(old_side, old), keys(new_side, new));
-    if old_keys == new_keys {
+    let (old_keys, new_keys) = (keys(old_side, &old), keys(new_side, &new));
+    let is_same = |old_at: usize, new_at: usize| {
+        is_same_text((old_side, &old[old_at]), (new_side, &new[new_at]))
+    };
+    let ops = diff_lines(&old_keys, &new_keys, is_same);
+    if ops.iter().all(|op| op.tag() == DiffTag::Equal) {
         return Vec::new();
     }
-    let shown = |side: &Side, text: &str| -> Vec<String> {
-        split_lines(text)
-            .iter()
-            .map(|line| side.show(line))
-            .collect()
+    let shown = |side: &Side, lines: &[String]| -> Vec<String> {
+        lines.iter().map(|line| side.show(line)).collect()
     };
-    let (old, new) = (shown(old_side, old), shown(new_side, new));
+    let (old, new) = (shown(old_side, &old), shown(new_side, &new));
 
-    let ops = capture_diff_slices(Algorithm::Myers, &old_keys, &new_keys);
     let mut lines = Vec::new();
     let mut shown_until = 0;
     for op in group_diff_ops(ops, CONTEXT_LINES).iter().flatten() {
@@ -326,6 +405,102 @@ fn compare_text((old_side, old): (&Side, &str), (new_side, new): (&Side, &str)) 
         lines.push(Line::Hidden(new.len() - shown_until));
     }
     lines
+}
+
+/// Diffs lines by their keys, and then finds the ones that `is_same` knows are the same although their
+/// keys are not. Those at the start and the end of the files go first, because the same line can be
+/// there many times, and a diff could pair it with another one than its own.
+fn diff_lines(
+    old_keys: &[String],
+    new_keys: &[String],
+    is_same: impl Fn(usize, usize) -> bool,
+) -> Vec<DiffOp> {
+    let mut ops = Vec::new();
+    let (old, new) = (0..old_keys.len(), 0..new_keys.len());
+    keep_same_ends(&mut ops, old, new, &is_same, |ops, old, new| {
+        for op in capture_diff(Algorithm::Myers, old_keys, old, new_keys, new) {
+            let (tag, old, new) = op.as_tag_tuple();
+            if tag != DiffTag::Replace {
+                push_op(ops, op);
+            } else if old.len() == new.len() {
+                for (old, new) in old.zip(new) {
+                    push_op(
+                        ops,
+                        if is_same(old, new) {
+                            equal(old, new, 1)
+                        } else {
+                            replace(old..old + 1, new..new + 1)
+                        },
+                    );
+                }
+            } else {
+                keep_same_ends(ops, old, new, &is_same, |ops, old, new| {
+                    push_op(ops, replace(old, new));
+                });
+            }
+        }
+    });
+    ops
+}
+
+/// Adds the lines that are the same at the start and the end, with what `middle` adds between them.
+fn keep_same_ends(
+    ops: &mut Vec<DiffOp>,
+    old: Range<usize>,
+    new: Range<usize>,
+    is_same: impl Fn(usize, usize) -> bool,
+    middle: impl FnOnce(&mut Vec<DiffOp>, Range<usize>, Range<usize>),
+) {
+    let count = |pairs: &mut dyn Iterator<Item = (usize, usize)>| {
+        pairs.take_while(|(old, new)| is_same(*old, *new)).count()
+    };
+    let start = count(&mut old.clone().zip(new.clone()));
+    let left = old.len().min(new.len()) - start;
+    let end = count(&mut old.clone().rev().zip(new.clone().rev()).take(left));
+    push_op(ops, equal(old.start, new.start, start));
+    middle(
+        ops,
+        old.start + start..old.end - end,
+        new.start + start..new.end - end,
+    );
+    push_op(ops, equal(old.end - end, new.end - end, end));
+}
+
+fn equal(old_index: usize, new_index: usize, len: usize) -> DiffOp {
+    DiffOp::Equal {
+        old_index,
+        new_index,
+        len,
+    }
+}
+
+fn replace(old: Range<usize>, new: Range<usize>) -> DiffOp {
+    DiffOp::Replace {
+        old_index: old.start,
+        old_len: old.len(),
+        new_index: new.start,
+        new_len: new.len(),
+    }
+}
+
+/// Joins an operation to the last one if they are alike, because grouping looks at each on its own.
+fn push_op(ops: &mut Vec<DiffOp>, op: DiffOp) {
+    let (tag, old, new) = op.as_tag_tuple();
+    if old.is_empty() && new.is_empty() {
+        return;
+    }
+    if let Some(last) = ops.last_mut() {
+        let (last_tag, last_old, last_new) = last.as_tag_tuple();
+        if last_tag == tag && tag == DiffTag::Equal {
+            *last = equal(last_old.start, last_new.start, last_old.len() + old.len());
+            return;
+        }
+        if last_tag == tag && tag == DiffTag::Replace {
+            *last = replace(last_old.start..old.end, last_new.start..new.end);
+            return;
+        }
+    }
+    ops.push(op);
 }
 
 /// Splits text into lines, and long JSON lines further into one line per item.
@@ -438,9 +613,7 @@ impl Side<'_> {
     }
 
     fn key_of_bytes(&self, bytes: &[u8]) -> String {
-        // One character per byte, so nothing is lost by treating it as text.
-        let text: String = bytes.iter().map(|byte| char::from(*byte)).collect();
-        self.key(&text)
+        self.key(&characters(bytes))
     }
 
     /// Two trees have the same key when they differ in nothing but store paths that are listed as
@@ -468,25 +641,35 @@ impl Side<'_> {
     }
 
     fn replace_store_paths(&self, text: &str, replace: impl Fn(&StorePath) -> String) -> String {
-        let store = self.own.store();
         let mut result = String::new();
-        let mut rest = text;
-        while let Some(at) = rest.find(store) {
-            let (before, from_store) = rest.split_at(at);
+        for (before, path) in self.pieces(text) {
             result.push_str(before);
-            match self.own.path_at_start(from_store) {
-                Some(path) => {
-                    result.push_str(&replace(&path));
-                    rest = &from_store[path.path().len()..];
-                }
-                // Not a path this system needs, so nothing else in the plan mentions it.
-                None => {
-                    result.push_str(store);
-                    rest = &from_store[store.len()..];
-                }
+            if let Some(path) = path {
+                result.push_str(&replace(&path));
             }
         }
-        result + rest
+        result
+    }
+
+    /// Splits text into the store paths of this system and what is before each. The last piece has no
+    /// path. Any other path is not one this system needs, so nothing else in the plan mentions it.
+    fn pieces<'a>(&self, text: &'a str) -> impl Iterator<Item = (&'a str, Option<StorePath>)> {
+        let store = self.own.store();
+        let mut rest = Some(text);
+        std::iter::from_fn(move || {
+            let text = rest?;
+            let found = text.match_indices(store).find_map(|(at, _)| {
+                let path = self.own.path_at_start(&text[at..])?;
+                Some((at, path))
+            });
+            rest = found
+                .as_ref()
+                .map(|(at, path)| &text[at + path.path().len()..]);
+            Some(match found {
+                Some((at, path)) => (&text[..at], Some(path)),
+                None => (text, None),
+            })
+        })
     }
 }
 

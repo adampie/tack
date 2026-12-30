@@ -7,7 +7,8 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::{
-    Budget, Contents, Entry, FileChange, Side, Systems, cannot_read, compare_entries, read_tree,
+    Budget, Contents, Entry, FileChange, Side, Systems, cannot_read, compare_entries, is_same_text,
+    read_tree,
 };
 use crate::nix::{StorePath, USER_PROFILES};
 use crate::safe;
@@ -105,7 +106,7 @@ impl Comparison<'_> {
         let (old_side, new_side) = (self.old, self.new);
         if let (Some(Node::Link(old)), Some(Node::Link(new))) = (&old, &new)
             && (old == new
-                || old_side.key(old) == new_side.key(new)
+                || is_same_text((old_side, old), (new_side, new))
                 || self.leads_to_rebuild(old, new))
         {
             return Ok(true);

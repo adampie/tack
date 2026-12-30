@@ -84,3 +84,56 @@ fn the_same_bytes_are_never_a_change() {
         assert_eq!(compare_bytes(&bytes, &bytes), None);
     }
 }
+
+#[test]
+fn a_letter_in_another_encoding_is_a_change() {
+    assert!(compare_bytes("é".as_bytes(), b"\xe9").is_some());
+}
+
+#[cfg(test)]
+proptest! {
+    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// Both systems keep one build of bash, and only one of them has another. A line may only be left
+    /// out or shown as unchanged when it differs in nothing but the build.
+    #[test]
+    fn lines_that_only_move_to_another_build_are_not_changes(
+        lines in vec((0..3_u8, 0..3_u8, any::<bool>(), any::<bool>()), 0..12),
+    ) {
+        let build = |build: &str| {
+            StorePath::parse(&format!("/nix/store/{}-bash-5", build.repeat(32))).unwrap()
+        };
+        let (kept, added) = (build("0"), build("1"));
+        let text = |is_new: bool| -> String {
+            let lines = lines.iter().map(|(old, new, moves, is_there)| {
+                let path = if is_new && *moves { &added } else { &kept };
+                let word = if is_new { new } else { old };
+                if is_new && !is_there {
+                    String::new()
+                } else {
+                    format!("{}/bin {word}\n", path.path())
+                }
+            });
+            lines.collect()
+        };
+        let (old, new) = (text(false), text(true));
+        let change = compare_in(
+            (std::slice::from_ref(&kept), &[kept.clone(), added.clone()]),
+            old.as_bytes(),
+            new.as_bytes(),
+        );
+        let words = |text: &str| -> Vec<char> {
+            text.lines().filter_map(|line| line.chars().last()).collect()
+        };
+        let (old, new) = (words(&old), words(&new));
+        prop_assert_eq!(change.is_none(), old == new);
+        if let Some(FileChange::Text(shown, _)) = change {
+            // What is shown has to add up to both files.
+            let count = |is_counted: fn(&Line) -> bool| shown.iter().filter(|line| is_counted(line)).count();
+            let hidden: usize = shown.iter().map(|line| match line { Line::Hidden(lines) => *lines, _ => 0 }).sum();
+            let same = hidden + count(|line| matches!(line, Line::Kept(_)));
+            prop_assert_eq!(same + count(|line| matches!(line, Line::Removed(_))), old.len());
+            prop_assert_eq!(same + count(|line| matches!(line, Line::Added(_))), new.len());
+        }
+    }
+}

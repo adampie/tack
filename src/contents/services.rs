@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     Budget, Entry, FileChange, Side, Systems, Tree, cannot_read, compare_entries, is_generated,
-    read_tree,
+    is_same_entry, read_tree,
 };
 use crate::nix::{StorePath, System};
 use crate::safe;
@@ -401,7 +401,7 @@ impl Service {
         self.started_by == other.started_by
             && self.files.len() == other.files.len()
             && self.files.iter().zip(&other.files).all(|(file, other)| {
-                file.0 == other.0 && side.entry_key(file.1) == other_side.entry_key(other.1)
+                file.0 == other.0 && is_same_entry((side, file.1), (other_side, other.1))
             })
     }
 

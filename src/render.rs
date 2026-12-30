@@ -536,9 +536,9 @@ fn render_contents(
     }
 }
 
-/// Whether fontconfig made this file, such as `3830d5c3ddfd5cd38a049b759396e72e-le64.cache-9`. The
-/// name is a hash of the path of a folder of fonts, so a rebuilt font package gives it another one,
-/// and the names say nothing to people.
+/// Whether fontconfig made this file, such as `3830d5c3ddfd5cd38a049b759396e72e-le64.cache-9`. Nixpkgs
+/// has it write the processor, such as `x86_64`, in place of `le64`. The hash is of the path of a
+/// folder of fonts, so a rebuilt font package gives it another one, and the names say nothing to people.
 fn is_font_cache(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or_default();
     let Some((hash, rest)) = name.split_once('-') else {
@@ -549,7 +549,10 @@ fn is_font_cache(path: &str) -> bool {
     };
     hash.len() == 32
         && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-        && (system.starts_with("le") || system.starts_with("be"))
+        && !system.is_empty()
+        && system
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
         && !version.is_empty()
         && version.bytes().all(|byte| byte.is_ascii_digit())
 }
