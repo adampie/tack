@@ -137,7 +137,7 @@ fn check_section(
     let (old, new) = (by_name(old), by_name(new));
     let empty = BTreeMap::new();
     let elements = shown.elements.get(title).unwrap_or(&empty);
-    let (mut unchanged, mut only_paths, mut link_folders) = (0, 0, 0);
+    let mut counts = Hidden::default();
 
     let names: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
     for name in &names {
@@ -148,13 +148,13 @@ fn check_section(
             (Some(_), None) if symbol != Some('-') => problem("a removal is not shown", &detail),
             (None, Some(_)) if symbol != Some('+') => problem("an addition is not shown", &detail),
             (Some(old), Some(new)) if old == new => {
-                unchanged += 1;
+                counts.unchanged += 1;
                 if symbol.is_some() {
                     problem("something unchanged is shown", &detail);
                 }
             }
             (Some(old), Some(new)) if symbol.is_none() && is_link_folder => {
-                link_folders += 1;
+                counts.link_folders += 1;
                 if versions(old) != versions(new) {
                     problem("a version change is not shown", &detail);
                 }
@@ -167,8 +167,14 @@ fn check_section(
                     }
                 }
             }
+            (Some(old), Some(new)) if symbol.is_none() && is_package(old, new) => {
+                counts.rebuilt += 1;
+                if versions(old) != versions(new) {
+                    problem("a version change is not shown", &detail);
+                }
+            }
             (Some(old), Some(new)) if symbol.is_none() => {
-                only_paths += 1;
+                counts.only_paths += 1;
                 if versions(old) != versions(new) {
                     problem("a version change is not shown", &detail);
                 } else if !differ_only_in_store_paths(old, new, service_files) {
@@ -184,12 +190,11 @@ fn check_section(
     for name in elements.keys().filter(|name| !names.contains(name)) {
         problem("the plan shows a name neither system has", name);
     }
-    if shown.hidden.get(title).copied().unwrap_or_default() != (unchanged, only_paths, link_folders)
-    {
-        let detail = format!(
-            "{title}: {unchanged} unchanged, {only_paths} with other paths, {link_folders} link folders"
+    if shown.hidden.get(title).copied().unwrap_or_default() != counts {
+        problem(
+            "the count of hidden elements is wrong",
+            &format!("{title}: {counts:?}"),
         );
-        problem("the count of hidden elements is wrong", &detail);
     }
 }
 
@@ -401,11 +406,20 @@ fn check_services(
     for name in elements.keys().filter(|name| !names.contains(name)) {
         problem("the plan shows a name neither system has", name);
     }
-    let (unchanged, only_paths, _) = shown.hidden.get(title).copied().unwrap_or_default();
-    if unchanged + only_paths != same {
+    let hidden = shown.hidden.get(title).copied().unwrap_or_default();
+    if hidden.unchanged + hidden.only_paths != same {
         let detail = format!("{title}: {same} the same");
         problem("the count of hidden elements is wrong", &detail);
     }
+}
+
+/// How many elements a section only counts, by the reason it gives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Hidden {
+    unchanged: usize,
+    rebuilt: usize,
+    only_paths: usize,
+    link_folders: usize,
 }
 
 /// The parts of a plan that can be checked. Everything inside a file is indented further than the
@@ -414,9 +428,7 @@ fn check_services(
 struct Plan {
     /// The symbol of each name, by section.
     elements: BTreeMap<String, BTreeMap<String, char>>,
-    /// How many elements each section says are unchanged, changed only in store paths, and are link
-    /// folders that were rebuilt.
-    hidden: BTreeMap<String, (usize, usize, usize)>,
+    hidden: BTreeMap<String, Hidden>,
     /// Every symbol that the closing count covers.
     symbols: Vec<char>,
 }
@@ -490,7 +502,7 @@ fn element(line: &str) -> Option<(char, &str)> {
     Some((symbol, name))
 }
 
-fn hidden(note: &str) -> (usize, usize, usize) {
+fn hidden(note: &str) -> Hidden {
     let number = |what: &str| {
         note.split(" and ")
             .flat_map(|part| part.split(", "))
@@ -498,11 +510,12 @@ fn hidden(note: &str) -> (usize, usize, usize) {
             .and_then(|part| part.split(' ').next()?.parse().ok())
             .unwrap_or_default()
     };
-    (
-        number("unchanged"),
-        number("only store paths"),
-        number("link folder"),
-    )
+    Hidden {
+        unchanged: number("unchanged"),
+        rebuilt: number("rebuilt element"),
+        only_paths: number("only store paths"),
+        link_folders: number("link folder"),
+    }
 }
 
 fn full_name(path: &str) -> &str {
@@ -531,6 +544,12 @@ fn versions<'a>(paths: &BTreeSet<&'a String>) -> Vec<&'a str> {
     let mut versions: Vec<&str> = paths.iter().map(|path| split(full_name(path)).1).collect();
     versions.sort_unstable();
     versions
+}
+
+/// Whether something that differs is a folder with a version, which tack does not look inside.
+fn is_package(old: &BTreeSet<&String>, new: &BTreeSet<&String>) -> bool {
+    old.symmetric_difference(new)
+        .any(|path| !split(full_name(path)).1.is_empty() && Path::new(path).is_dir())
 }
 
 /// Leaves out the files in `services`, because the plan shows those as services.

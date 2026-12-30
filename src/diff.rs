@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::contents::links::{self, is_link_folder};
+use crate::contents::links::{self, Explained, is_link_folder};
 use crate::contents::services::{self, Services};
 use crate::contents::{self, Contents, Systems};
 use crate::nix::{StorePath, System};
@@ -22,6 +22,9 @@ pub enum Change {
 pub struct Section {
     pub changes: BTreeMap<String, Change>,
     pub unchanged: usize,
+    /// Packages that were built again at the same version. An update can rebuild hundreds, and tack
+    /// does not look inside them, so there is nothing to say about each.
+    pub rebuilt: usize,
     /// Generated files whose contents differ only in store paths that are listed as changes.
     pub same_contents: usize,
     /// Folders of links to packages, where only the links to packages that are shown as changes changed.
@@ -83,13 +86,13 @@ impl Diff {
             (dependencies(old), dependencies(new)),
         ];
         let mut sections = [const { Section::new() }; 3];
-        let mut shown = BTreeSet::new();
+        let mut explained = Explained::default();
         for (section, (old, new)) in sections.iter_mut().zip(&sides) {
-            section.compare(&systems, old, new, &mut shown)?;
+            section.compare(&systems, old, new, &mut explained)?;
         }
         // Last, because these depend on what every section shows.
         for (section, (old, new)) in sections.iter_mut().zip(&sides) {
-            section.compare_link_folders(&systems, old, new, &shown)?;
+            section.compare_link_folders(&systems, old, new, &explained)?;
         }
         let [packages, user_packages, dependencies] = sections;
         Ok(Self {
@@ -107,6 +110,7 @@ impl Section {
         Self {
             changes: BTreeMap::new(),
             unchanged: 0,
+            rebuilt: 0,
             same_contents: 0,
             link_folders: 0,
         }
@@ -115,18 +119,19 @@ impl Section {
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty()
             && self.unchanged == 0
+            && self.rebuilt == 0
             && self.same_contents == 0
             && self.link_folders == 0
     }
 
-    /// Compares everything but the folders of links, and adds the store paths behind each change that
-    /// is shown to `shown`.
+    /// Compares everything but the folders of links, and adds the store paths behind each change to
+    /// `explained`.
     fn compare(
         &mut self,
         systems: &Systems,
         old: &BTreeSet<StorePath>,
         new: &BTreeSet<StorePath>,
-        shown: &mut BTreeSet<StorePath>,
+        explained: &mut Explained,
     ) -> Result<(), String> {
         for (name, old, new) in pairs(old, new).filter(|(name, ..)| !is_link_folder(name)) {
             if old == new {
@@ -134,11 +139,19 @@ impl Section {
                 continue;
             }
             let change = change(&old, &new, || compare_contents(systems, &old, &new))?;
-            if let Change::Rebuilt(_, Some(Contents::Same)) = change {
-                self.same_contents += 1;
-                continue;
+            let paths = old.symmetric_difference(&new).copied().cloned();
+            match change {
+                Change::Rebuilt(_, Some(Contents::Same)) => {
+                    self.same_contents += 1;
+                    continue;
+                }
+                Change::Rebuilt(_, None) => {
+                    self.rebuilt += 1;
+                    explained.rebuilt.extend(paths);
+                    continue;
+                }
+                _ => explained.shown.extend(paths),
             }
-            shown.extend(old.symmetric_difference(&new).copied().cloned());
             self.changes.insert(name.to_owned(), change);
         }
         Ok(())
@@ -149,7 +162,7 @@ impl Section {
         systems: &Systems,
         old: &BTreeSet<StorePath>,
         new: &BTreeSet<StorePath>,
-        shown: &BTreeSet<StorePath>,
+        explained: &Explained,
     ) -> Result<(), String> {
         for (name, old, new) in pairs(old, new).filter(|(name, ..)| is_link_folder(name)) {
             if old == new {
@@ -158,7 +171,7 @@ impl Section {
             }
             let change = change(&old, &new, || {
                 let (old, new) = only_in_one(&old, &new);
-                links::compare(systems, shown, &old, &new).map(Some)
+                links::compare(systems, explained, &old, &new).map(Some)
             })?;
             if let Change::Rebuilt(_, Some(Contents::Same)) = change {
                 self.link_folders += 1;
