@@ -76,13 +76,16 @@ pub fn references(data: &[u8]) {
         only_in(&old.0, &new.0) && only_in(&new.0, &old.0)
     };
     let stays = |old_path: &StorePath, new_path: &StorePath| {
-        let is_listed = !new.0.contains(old_path) && !old.0.contains(new_path);
+        let is_gone = !new.0.contains(old_path);
+        let is_new = !old.0.contains(new_path);
         let same_version = old_path.full_name() == new_path.full_name();
         let has_rebuilt = is_rebuilt(old_path.full_name()) || is_rebuilt(new_path.full_name());
         old_path == new_path
-            || (is_listed
+            || (same_version && (is_gone || is_new))
+            || (is_gone
+                && is_new
                 && old_path.name_and_output() == new_path.name_and_output()
-                && (same_version || !has_rebuilt))
+                && !has_rebuilt)
     };
     let expected =
         old.1.len() == new.1.len() && old.1.iter().zip(&new.1).all(|(old, new)| stays(old, new));

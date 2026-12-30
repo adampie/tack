@@ -377,6 +377,107 @@ fn a_script_that_switches_between_versions_both_systems_have_is_shown() {
     );
 }
 
+/// Something can still need the old build of a package that was rebuilt, so the new system has both.
+#[test]
+fn files_that_move_from_a_build_that_stays_to_a_new_one_are_counted() {
+    let fixture = Fixture::new();
+    for (id, tool) in [("old", "2.0"), ("new", "3.0")] {
+        let bash = fixture.store_path(&format!("bash-1.0#{id}"));
+        let tool = fixture.store_path(&format!("tool-{tool}"));
+        let (bash, tool) = (bash.display(), tool.display());
+        let script = format!("#!{bash}/bin/bash\nPATH={bash}/bin:{tool}/bin\n");
+        fixture.store_file(&format!("start#{id}"), &script);
+        fixture.file_inside(&format!("links#{id}"), "bash", &script);
+        fixture.link_inside(&format!("links#{id}"), "sh", &format!("{bash}/bin/sh"));
+        for each in ["a", "b"] {
+            fixture.store_file(&format!("twin#{each}-{id}"), &format!("{each} {script}"));
+        }
+        fixture.store_file(
+            &format!("changed#{id}"),
+            &format!("#!{bash}/bin/bash\n1\n2\n3\nsay {id}\nexec {bash}/bin/bash\n"),
+        );
+    }
+    let old = [
+        "start#old",
+        "links#old",
+        "changed#old",
+        "twin#a-old",
+        "twin#b-old",
+        "bash-1.0#old",
+        "tool-2.0",
+    ];
+    let new = [
+        "start#new",
+        "links#new",
+        "changed#new",
+        "twin#a-new",
+        "twin#b-new",
+        "bash-1.0#old",
+        "bash-1.0#new",
+        "tool-3.0",
+    ];
+    let old = fixture.system("old", &[], &old);
+    let new = fixture.system("new", &[], &new);
+
+    let expected = r#"
+  ~ dependencies = {
+      ~ "bash"    = "1.0" -> "1.0" x2
+      ~ "changed" = <<-EOT
+            # (2 unchanged lines hidden)
+            2
+            3
+          - say old
+          + say new
+            exec /nix/store/…-bash-1.0/bin/bash
+        EOT
+      ~ "tool"    = "2.0" -> "3.0"
+        # (3 elements with only store paths changed and 1 rebuilt link folder hidden)
+    }
+"#;
+    let shown = fixture.compare(&old, &new).success();
+    assert!(shown.contains(expected), "{shown}");
+}
+
+/// The new script has lines that are also in the old one, but in other places.
+#[test]
+fn a_script_where_only_some_lines_move_to_a_new_build_is_counted() {
+    let fixture = Fixture::new();
+    let line = |id| {
+        format!(
+            "{}\n",
+            fixture.store_path(&format!("tool-1.0#{id}")).display()
+        )
+    };
+    fixture.store_file("start#old", &line("old").repeat(3));
+    let moved = [line("new"), line("old"), line("new")].concat();
+    fixture.store_file("start#new", &moved);
+    let old = fixture.system("old", &[], &["start#old", "tool-1.0#old"]);
+    let new = ["start#new", "tool-1.0#old", "tool-1.0#new"];
+    let new = fixture.system("new", &[], &new);
+
+    let shown = fixture.compare(&old, &new).success();
+    assert!(!shown.contains("\"start\""), "{shown}");
+}
+
+#[test]
+fn a_script_that_switches_between_builds_both_systems_have_is_shown() {
+    let fixture = Fixture::new();
+    for id in ["old", "new"] {
+        let tool = fixture.store_path(&format!("tool-1.0#{id}"));
+        fixture.store_file(
+            &format!("start#{id}"),
+            &format!("exec {}\n", tool.display()),
+        );
+    }
+    let tools = ["tool-1.0#old", "tool-1.0#new"];
+    let old = fixture.system("old", &[], &["start#old", tools[0], tools[1]]);
+    let new = fixture.system("new", &[], &["start#new", tools[0], tools[1]]);
+
+    // No other line says that anything about this package changed.
+    let shown = fixture.compare(&old, &new).success();
+    assert!(shown.contains("~ \"start\" = <<-EOT"), "{shown}");
+}
+
 #[test]
 fn a_setting_that_looks_like_a_secret_is_shown() {
     let fixture = Fixture::new();
@@ -1032,6 +1133,11 @@ fn font_caches_that_were_made_again_are_counted() {
         fixture.file_inside("fonts#old", &cache(id), "old\n");
     }
     fixture.file_inside("fonts#new", &cache("c"), "new\n");
+    // Nixpkgs names them after the processor.
+    for system in ["x86_64", "aarch64"] {
+        let path = format!("{}-{system}.cache-12", "e".repeat(32));
+        fixture.file_inside("fonts#new", &path, "new\n");
+    }
     fixture.file_inside("fonts#new", "lib/fontconfig/cache/mine.cache-9", "new\n");
     fixture.file_inside("one#old", "a", "a\n");
     fixture.file_inside("one#new", "a", "a\n");
@@ -1045,7 +1151,7 @@ fn font_caches_that_were_made_again_are_counted() {
         shown.contains(
             "= {
           + \"lib/fontconfig/cache/mine.cache-9\" = (new file)
-            # (1 added and 2 removed font cache files hidden)
+            # (3 added and 2 removed font cache files hidden)
         }"
         ),
         "{shown}"
